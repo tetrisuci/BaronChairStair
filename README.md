@@ -1,3 +1,5 @@
+![BaronChairStair demo](docs/demo.gif)
+
 <div align="center">
 
 # BaronChairStair
