@@ -197,8 +197,9 @@ puzzles are played inside Discord.
   three quarters of its life (`SESSION_TTL_HOURS`, 24 by default) and after that
   asks for a new sign-in, so a session does not run out in the middle of a puzzle.
   Discord's access token is never sent to the page.
-- **`ALLOW_GUEST_PLAY=true`** offers *Play as a guest*: the archive and practice
-  rush, with nothing saved. Every guest is one shared identity, so
+- **`ALLOW_GUEST_PLAY=true`** offers *Play as a guest*: the day's puzzles, the
+  archive and practice rush. Runs are judged but no result is saved; settings are
+  kept in the browser's `localStorage`. Every guest is one shared identity, so
   `server/guest.ts` lists the only routes one may call. The boards and profiles
   are not on it: they hold Discord ids, and the names of players who asked to be
   hidden from db.tetrisatuci.org. Player-written puzzles are left out as well,

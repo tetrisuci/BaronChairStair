@@ -25,13 +25,13 @@ export function showWelcome(root: HTMLElement, options: WelcomeOptions): void {
 
   const explain =
     onSignIn && onGuest
-      ? "Sign in for today's puzzles, your streak, the leaderboards and 1v1. " +
-        "Guests can play the archive and practice rush, and nothing is saved."
+      ? "Sign in to keep your results and your streak, and for the leaderboards and 1v1. " +
+        "Guests can play every puzzle, today's included, but no result is saved."
       : onSignIn
         ? "Four Tetris puzzles a day. Sign in to play them and keep your streak."
         : onGuest
-          ? "Guests can play the archive and practice rush, and nothing is saved. " +
-            "Today's puzzles are played inside Discord."
+          ? "Guests can play every puzzle, today's included, but no result is saved. " +
+            "To keep yours, play inside Discord."
           : "Today's puzzles are played inside Discord. Open the activity from a voice channel there.";
 
   replaceChildren(
@@ -67,13 +67,13 @@ export function guestPanel(onSignIn: (() => void) | null): HTMLElement {
     {},
     el("p", {
       class: "note",
-      text: "The archive and practice rush are open to you. Nothing you play is saved.",
+      text: "Every puzzle is open to you, today's included. Your settings stay in this browser, but no result is saved.",
     }),
     el("p", {
       class: "note",
       text: onSignIn
-        ? "Sign in for today's puzzles, a streak, the leaderboards and 1v1."
-        : "Today's puzzles are played inside Discord.",
+        ? "Sign in to keep your results and a streak, and for the leaderboards and 1v1."
+        : "To keep your results, play inside Discord.",
     }),
     onSignIn &&
       el(

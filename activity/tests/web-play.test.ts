@@ -254,14 +254,48 @@ describe("a guest in production", () => {
     expect(rowsByTable()).toEqual(before);
   });
 
-  test("cannot file today's puzzles", async () => {
+  test("solves one of today's, twice, and it is logged nowhere", async () => {
     const token = await guestToken();
+    const before = rowsByTable();
     const { day, puzzles } = (await call("GET", "/api/daily", { token })).body;
+    const answers = trackedAnswers(join(ACTIVITY, "data/archive/puzzles.sqlite"));
+    const dealt = puzzles.find((entry: { puzzle: Puzzle }) => answers.has(shapeKey(entry.puzzle)));
+    const puzzle: Puzzle = { ...dealt.puzzle, solution: answers.get(shapeKey(dealt.puzzle)) };
+    const run = { tier: dealt.tier, day, handling: DEFAULT_HANDLING, events: solvingLog(puzzle), resets: 1, totalMs: 60_000 };
+    // Twice, as two guests would: the first must not have used the day up.
+    for (const _guest of [1, 2]) {
+      const { status, body } = await call("POST", "/api/daily/run", { token, body: run });
+      expect(status).toBe(200);
+      expect(body).toMatchObject({ isFirst: true, streak: 0, totalSolved: 0, discovery: null, leaderboard: [] });
+      expect(body.run).toMatchObject({ solved: true, puzzleId: puzzle.id, day, resets: 1, totalMs: 60_000 });
+      expect(body.solution.length).toBeGreaterThan(0);
+    }
+    // "Play again" from the result card.
+    const again = await call("POST", `/api/puzzles/${puzzle.id}/clear`, { token, body: run });
+    expect(again.body.solved).toBe(true);
+    expect(rowsByTable()).toEqual(before);
+    expect((await call("GET", "/api/daily", { token })).body.puzzles.every((entry: { run: unknown }) => entry.run === null)).toBe(true);
+  });
+
+  test("learns no answer from a daily it did not solve", async () => {
+    const token = await guestToken();
+    const { day } = (await call("GET", "/api/daily", { token })).body;
     const run = { tier: "easy", day, handling: DEFAULT_HANDLING, events: [], resets: 0, totalMs: 0 };
-    expect((await call("POST", "/api/daily/run", { token, body: run })).status).toBe(403);
-    // Nor rehearse one through the practice route.
+    const { status, body } = await call("POST", "/api/daily/run", { token, body: run });
+    expect(status).toBe(200);
+    expect(body.run.solved).toBe(false);
+    expect(body.solution).toBeNull();
+  });
+
+  test("a signed-in player's daily is still kept, and today's still shut to practice", async () => {
+    const { token } = (await signIn({ code: "browser:daily-player", web: true })).body;
+    const { day, puzzles } = (await call("GET", "/api/daily", { token })).body;
     const clear = await call("POST", `/api/puzzles/${puzzles[0].puzzle.id}/clear`, { token, body: { events: [] } });
     expect(clear.status).toBe(403);
+    const runs = rowsByTable().runs!;
+    const run = { tier: "easy", day, handling: DEFAULT_HANDLING, events: [], resets: 0, totalMs: 0 };
+    expect((await call("POST", "/api/daily/run", { token, body: run })).status).toBe(200);
+    expect(rowsByTable().runs).toBe(runs + 1);
   });
 
   test("is shown no route with a player in it, and may write to none", async () => {

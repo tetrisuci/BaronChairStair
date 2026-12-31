@@ -432,7 +432,7 @@ app.post("/api/daily/run", requireSession, async (c) => {
   };
   const verified = verifyRun(setup, handling, events);
 
-  const { run, isFirst } = store.recordRun(day, tier, puzzle.id, session.player, session.guildId, {
+  const result = {
     solved: solvedUnderPolicy(verified.attack, verified.clears, puzzle, "daily"),
     attack: verified.attack,
     targetAttack: puzzle.targetAttack,
@@ -441,7 +441,27 @@ app.post("/api/daily/run", requireSession, async (c) => {
     resets,
     piecesPlaced: verified.placements.length,
     clears: verified.clears,
-  });
+  };
+
+  // A practice guest's run is judged like anybody's and kept nowhere: one row
+  // would be every guest's, and the day solved for all of them. What goes back
+  // is what a player gets, less everything that is a record.
+  if (isPracticeGuest(session)) {
+    const run: StoredRun = { ...result, day, puzzleId: puzzle.id, player: session.player, createdAt: Date.now() };
+    return c.json({
+      tier,
+      run,
+      isFirst: true,
+      verified,
+      discovery: null,
+      streak: 0,
+      totalSolved: 0,
+      solution: earnedSolution(run, puzzle),
+      leaderboard: [],
+    });
+  }
+
+  const { run, isFirst } = store.recordRun(day, tier, puzzle.id, session.player, session.guildId, result);
 
   // A solve is a solve however it was reached, and this is one of three places
   // one can happen. Recorded off `run.solved` rather than re-deciding: the row
@@ -1046,8 +1066,9 @@ app.post("/api/puzzles/:id/clear", requireSession, async (c) => {
   // `maySeeSolution`, not "is it one of today's": a player who has solved this
   // tier today replays it from the verdict card, and a line found that way is
   // one this route must file. The gate still refuses everybody else, and a
-  // duel's puzzle in play.
-  if (!maySeeSolution(c.get("session"), puzzle.id)) {
+  // duel's puzzle in play. A practice guest has no scored run to rehearse for,
+  // and none on record to open the gate with, so it does not apply to one.
+  if (!isPracticeGuest(session) && !maySeeSolution(session, puzzle.id)) {
     throw new HTTPException(403, { message: "That is one of today's — play it on the daily" });
   }
 

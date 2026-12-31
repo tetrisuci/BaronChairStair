@@ -5,7 +5,7 @@
       "version": "beta 0.26",
       "changes": [
         "**You can now play in a web browser, at puzzle.tetrisatuci.org.** Sign in with Discord there and it is the same you: the same daily puzzles, streak and results as in the activity. Your results go to the server you last played from.",
-        "**No Discord account? Play as a guest.** Guests can play the archive and practice rush in the browser. Nothing is saved, and today's puzzles, the leaderboards and 1v1 still need a sign-in."
+        "**No Discord account? Play as a guest.** Guests can play every puzzle in the browser, today's included, and practice rush. Your settings are remembered, but results are not saved. The leaderboards, streaks and 1v1 need a sign-in."
       ]
     },
     {
