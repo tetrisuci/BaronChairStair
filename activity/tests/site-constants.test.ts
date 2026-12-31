@@ -10,8 +10,9 @@
  * look-alike characters are missing from it, and these tests pin both.
  */
 
-import { describe, expect, test } from "bun:test";
-import { GUEST_ID as HTTP_GUEST_ID } from "../server/http";
+import { beforeAll, describe, expect, test } from "bun:test";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   GUEST_ID,
   PUBLIC_KEY_ALPHABET,
@@ -19,6 +20,21 @@ import {
   PUBLIC_KEY_PATTERN,
   SITE_ORIGIN,
 } from "../shared/site";
+
+/**
+ * Imported late, and only once the shared database is named. `server/http`
+ * brings `server/config` with it, which settles the database's path for every
+ * file after this one in the run: imported at the top, it settled on the
+ * checkout's own `data/daily.sqlite`, and other files' tests wrote there.
+ */
+let HTTP_GUEST_ID: string;
+beforeAll(async () => {
+  process.env.DATABASE_PATH ??= join(tmpdir(), `puzzle-routes-${process.pid}.sqlite`);
+  process.env.ALLOW_GUEST_PLAY = "true";
+  process.env.NODE_ENV = "test";
+  delete process.env.DISCORD_CLIENT_SECRET;
+  ({ GUEST_ID: HTTP_GUEST_ID } = await import("../server/http"));
+});
 
 /** A key of the right shape, drawn the way the game will draw one. */
 function keyLike(seed: number): string {

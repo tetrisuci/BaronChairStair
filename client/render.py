@@ -10,6 +10,7 @@ Usage:
 
 import sys
 import pickle
+import unicodedata
 from pathlib import Path
 from itertools import groupby
 
@@ -34,6 +35,31 @@ MINO_CHARS: dict[str, str] = {
 
 
 # ── Rendering helpers ─────────────────────────────────────────────────────────
+
+#: TETR.IO's own limit is 16; this is room to spare, not a rule about names.
+MAX_NAME = 32
+
+
+def plain_name(username: object) -> str:
+    """
+    A player's name from the replay, safe to print inside a code block.
+
+    The file is whatever somebody uploaded, so its names are too. A backtick can
+    close the block the bot puts this text in, a line break or an invisible
+    character can rearrange it, and a name a million characters long is hundreds
+    of messages. None of those is in a name TETR.IO allows, so a real one comes
+    out as it went in. For printing only: the full name stays the key that keeps
+    two players apart.
+    """
+    shown = "".join(
+        char for char in str(username)
+        # C*: controls, formatting, lone surrogates. Zl, Zp: line separators.
+        if char != "`" and unicodedata.category(char)[0] != "C"
+        and unicodedata.category(char) not in ("Zl", "Zp"))
+    if len(shown) > MAX_NAME:
+        shown = shown[:MAX_NAME - 1] + "…"
+    return shown.strip() or "(no name)"
+
 
 def render_board(board: list[list[str | None]], indent: str = "      ") -> str:
     lines = []
@@ -171,7 +197,7 @@ def top_attack_bursts(rounds: list[list[SecondSnapshot]], top_x: int = 3, show_b
             continue
 
         print(f"\n{'=' * 54}")
-        print(f"  {username}  ·  top {len(selected)} burst{'s' if len(selected)!=1 else ''} across all rounds")
+        print(f"  {plain_name(username)}  ·  top {len(selected)} burst{'s' if len(selected)!=1 else ''} across all rounds")
         print(f"{'=' * 54}")
 
         # Display in descending attack order (best burst first)

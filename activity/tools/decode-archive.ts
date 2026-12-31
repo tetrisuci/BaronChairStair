@@ -16,7 +16,8 @@
  * **Columns are read by position, not by header name.** That is inherited
  * rather than chosen — a column inserted into either tab shifts every field
  * after it, silently. The indices each function reads are named in its comment
- * so the damage is at least greppable.
+ * so the damage is at least greppable, and `requireColumns` in `sheet.ts` holds
+ * them to the sheet's own headings before the sync writes anything.
  */
 
 import { decodeBlueprint } from "../shared/blueprint/decode";

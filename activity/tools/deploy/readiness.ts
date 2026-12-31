@@ -47,6 +47,17 @@ export function botQuiet(status: BotStatus | null, now: number, quietSeconds: nu
   return status.lastInteractionAt === null || now - status.lastInteractionAt >= quietSeconds * 1000;
 }
 
+/**
+ * A bot that has not been ready since it started, and is handling nothing. It
+ * can never be quiet, and a restart interrupts nobody, so there is nothing to
+ * wait for. A reconnect leaves a bot `ready`, so `starting` means never.
+ */
+export function botNeverReady(status: BotStatus | null, now: number): boolean {
+  return (
+    status !== null && isFresh(status, now) && status.state === "starting" && status.inflight === 0 && !status.syncRunning
+  );
+}
+
 /** A game slot with no match going and no rush that may still be handed in. */
 export function gameQuiet(status: GameStatus | null, now: number): boolean {
   return status !== null && isFresh(status, now) && status.duelsInMatch === 0 && status.rushTicketsRecent === 0;

@@ -361,6 +361,7 @@
 }
 .update-chip[hidden] { display: none; }
 .update-chip .btn--small { box-shadow: none; }
+.btnrow[hidden] { display: none; }
 
 /* ── Rush ─────────────────────────────────────────────────────────────────── */
 

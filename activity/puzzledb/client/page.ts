@@ -274,7 +274,7 @@ export class SitePage {
       return;
     }
     if (route.kind !== "puzzle") this.settleAnchor();
-    else if ((this.puzzle?.view.openedLine ?? null) !== null) this.scrollToLines();
+    else if ((this.puzzle?.view.openedLine ?? null) !== null && !this.puzzle?.view.showControls()) this.scrollToLines();
   }
 
   /**
@@ -320,12 +320,16 @@ export class SitePage {
    * it looked. `#line-N` goes where `#lines` does: its line is not there until
    * the body is, and when it comes the panel opens on it and is scrolled to
    * again ({@link place}), since the stats card above it may have moved it.
+   *
+   * On a phone an open answer is scrolled to by its controls instead, so that
+   * the board above them is on screen too (`showControls`).
    */
   private settlePuzzle(): void {
     const puzzle = this.puzzle;
     if (!puzzle) return;
     puzzle.stage.attach(puzzle.view.canvas);
     const anchor = this.win.location.hash.slice(1);
+    if (puzzle.view.showControls()) return;
     if (anchor === ANSWER_ID || anchor === LINES_ID) {
       puzzle.view.element.querySelector(`#${anchor}`)?.scrollIntoView({ block: "start" });
     } else if (lineFromHash(this.win.location.hash) !== null) this.scrollToLines();

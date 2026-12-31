@@ -299,7 +299,12 @@ function tabButton(label: string, open: () => void): HTMLButtonElement {
 /** What the officer is told about a puzzle they have just decided. */
 function verdictLine(verdict: Verdict): string {
   if (verdict.status === "rejected") {
-    return `Rejected “${verdict.title}”. The author has your note.`;
+    // Nothing carries a decision to the author — no message, no screen — so the
+    // one person who can tell them is the officer reading this line.
+    return (
+      `Rejected “${verdict.title}”. Your note is saved, but ${verdict.author} is not told. ` +
+      "Let them know yourself."
+    );
   }
   // Said out loud because it is the one surprising thing about accepting: the
   // archive is built once at module scope and `forDay` memoises, so this

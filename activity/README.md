@@ -195,15 +195,19 @@ puzzles are played inside Discord.
   are still in it, and otherwise none. The signed session is kept in the browser's
   `localStorage` until the player signs out. A page load picks it up for the first
   three quarters of its life (`SESSION_TTL_HOURS`, 24 by default) and after that
-  asks for a new sign-in, so a session does not run out in the middle of a puzzle.
+  asks for a new sign-in. A tab left open can still outlive its session: the page
+  then says so, with a button to sign in again, and a daily solve that was refused
+  is kept in `localStorage` and sent once the same player is back. Signing in again
+  in another tab is enough: the old one goes on with that session.
   Discord's access token is never sent to the page.
 - **`ALLOW_GUEST_PLAY=true`** offers *Play as a guest*: the day's puzzles, the
   archive and practice rush. Runs are judged but no result is saved; settings are
   kept in the browser's `localStorage`. Every guest is one shared identity, so
   `server/guest.ts` lists the only routes one may call. The boards and profiles
   are not on it: they hold Discord ids, and the names of players who asked to be
-  hidden from db.tetrisatuci.org. Player-written puzzles are left out as well,
-  because they carry their author's Discord name.
+  hidden from db.tetrisatuci.org. Player-written puzzles are left out of the
+  archive and the rush as well, because they carry their author's Discord name.
+  One dealt as a daily can be played, and is credited to "a player".
 
 To try the guest's view on a local checkout, run with `ALLOW_GUEST_PLAY=practice`;
 `true` there gives the unrestricted local guest.
@@ -504,8 +508,15 @@ the site were taken off again.
 
 Two players in the same server, over a WebSocket. Puzzle duels are best of N on
 one shared puzzle a round, first valid claim taking it and the clock expiring
-as a draw; rush duels are one clock and one shared stack walked independently,
-most solved winning.
+as a draw; when the rounds run out before anybody has a majority, the higher
+score wins the match and only level scores draw it. Rush duels are one clock and
+one shared stack walked independently, most solved winning.
+
+The list of open rooms is kept current: everybody looking for a room is sent it
+again when one opens, fills, changes its rules or closes. A session with no
+server — a browser sign-in by somebody who has never filed a daily or a ranked
+rush from Discord — cannot see the club's rooms, and the 1v1 screen says so and
+how to fix it. Such players share a list with each other only.
 
 The room's rules belong to the host, and only while it is still a room. Mode,
 best-of count, clock and a difficulty band are set in the lobby with the guest
@@ -631,7 +642,8 @@ clears.
 ten cells by twenty with row 0 on the floor, which is the shape and the
 direction a rendered frame arrives in — so a test needs no second playfield.
 The palette steps aside and the run is painted into the cells that were being
-clicked on. It is the real engine under the player's own handling, and nothing
+clicked on. It is the real engine under the player's own handling, played with
+the keys or with the game's own taps and drags on that same grid, and nothing
 about it is scored. Nor is it filed until the author presses Submit — and then
 the last run they played on this draft is what is sent, to become the puzzle's
 solution and the source of its target. What it tells the author:
@@ -799,9 +811,11 @@ would overwrite the first one's note, rating and allocated id and still look
 like a clean decision. A second attempt answers `409` naming who got there
 first.
 
-**Accept's note is optional; reject's is not.** A rejection is the only thing
-the author ever hears back about a puzzle they wrote. An acceptance needs no
-note because the puzzle turning up in the archive is the message.
+**Accept's note is optional; reject's is not.** "No" with no reason is the one
+outcome nobody can act on. The note is kept with the submission and goes no
+further: nothing tells the author they were turned down or shows them why, so
+the officer has to. An acceptance needs no note because the puzzle turning up in
+the archive is the message.
 
 **The reviewer's difficulty is the one that counts**, and under full rotation it
 routes: `dailyTierOf` reads it to pick which of the day's four a puzzle can be,

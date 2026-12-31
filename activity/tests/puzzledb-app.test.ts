@@ -190,7 +190,7 @@ function siteApp(options: AppOptions = {}): Hono {
 }
 
 function from(address: string): RequestInit {
-  return { headers: { "Cf-Connecting-Ip": address } };
+  return { headers: { "X-Forwarded-For": address } };
 }
 
 /** Everything a caller receives, so two answers can be compared whole. */
@@ -690,7 +690,7 @@ describe("headers and limits", () => {
     expect((await app.request("/puzzles.sqlite", from("198.51.100.4"))).status).toBe(200);
   });
 
-  test("keys callers on Cf-Connecting-Ip, then the last X-Forwarded-For entry", async () => {
+  test("keys callers on the last X-Forwarded-For entry, and never on Cf-Connecting-Ip", async () => {
     const app = siteApp({ limits: { perMinute: 1, downloadsPerMinute: 1 } });
     const forwarded = (chain: string): RequestInit => ({ headers: { "X-Forwarded-For": chain } });
 
@@ -700,9 +700,9 @@ describe("headers and limits", () => {
     expect((await app.request("/", forwarded("203.0.113.1, 198.51.100.7"))).status).toBe(429);
     // The client writes the front of the chain, so that is no way to borrow a bucket.
     expect((await app.request("/", forwarded("198.51.100.7, 198.51.100.8"))).status).toBe(200);
-    // And Cf-Connecting-Ip is asked first.
+    // Nor is Cf-Connecting-Ip, which nginx and Caddy pass on as the client sent it.
     const both = { headers: { "Cf-Connecting-Ip": "198.51.100.9", "X-Forwarded-For": "198.51.100.7" } };
-    expect((await app.request("/", both)).status).toBe(200);
+    expect((await app.request("/", both)).status).toBe(429);
   });
 });
 

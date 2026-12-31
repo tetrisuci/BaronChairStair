@@ -52,7 +52,7 @@ import type {
   StandingRow,
   TierBoardRow,
 } from "./public-db-players";
-import { ascending, byPlayer, byText, descending, groupedBy, type Order, ranked, textOrder, then } from "./rank";
+import { ascending, byPlayer, byText, descending, groupedBy, type Order, ranked, textOrder, thenBy } from "./rank";
 import type {
   PlayerSnapshot,
   Policy,
@@ -143,7 +143,7 @@ function assertPublishable(snapshot: PlayerSnapshot): void {
 type KeptRun = Omit<SnapshotTierRun, "puzzleId"> & { readonly puzzleId: number | null };
 
 /** The game's tier board order — solved, fastest, then most attack — and then D12's tail. */
-const TIER_ORDER: Order<KeptRun> = then<KeptRun>(
+const TIER_ORDER: Order<KeptRun> = thenBy<KeptRun>(
   descending((run) => (run.solved ? 1 : 0)),
   ascending((run) => run.timeMs),
   descending((run) => run.attack),
@@ -171,7 +171,7 @@ function tierBoardRows(runs: readonly KeptRun[]): TierBoardRow[] {
   );
 }
 
-const DAY_ORDER: Order<SnapshotDayBoardRow> = then<SnapshotDayBoardRow>(
+const DAY_ORDER: Order<SnapshotDayBoardRow> = thenBy<SnapshotDayBoardRow>(
   descending((row) => row.solved),
   ascending((row) => row.timeMs),
   byPlayer(),
@@ -196,7 +196,7 @@ function markCells(mark: (tier: DailyTier) => TierMark | null) {
   return [mark("easy"), mark("medium"), mark("hard"), mark("extreme")] as const;
 }
 
-const RUSH_ORDER: Order<SnapshotRushRun> = then<SnapshotRushRun>(
+const RUSH_ORDER: Order<SnapshotRushRun> = thenBy<SnapshotRushRun>(
   descending((row) => row.solved),
   ascending((row) => row.timeMs),
   byPlayer(),
@@ -226,7 +226,7 @@ interface Standing extends SnapshotPlayer {
 }
 
 /** Value first, then for rush the time and day as the game's record book orders them, then D12's tail. */
-const STANDING_ORDER: Order<Standing> = then<Standing>(
+const STANDING_ORDER: Order<Standing> = thenBy<Standing>(
   descending((row) => row.value),
   ascending((row) => row.timeMs),
   ascending((row) => row.day),

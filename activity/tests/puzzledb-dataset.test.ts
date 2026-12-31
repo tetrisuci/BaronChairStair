@@ -327,6 +327,16 @@ describe("what players are dealt", () => {
     expect(community.solutionUrl).toBeNull();
   });
 
+  test("builds from rows that empty a tier only when it is told there is nothing better to serve", () => {
+    const game = fixture();
+    const read = snapshotOf(game);
+    const wrecked = { ...read, published: committedPuzzles().map((puzzle) => ({ ...puzzle, difficulty: 0, author: "unknown" })) };
+    const sources = fixtureSources(game);
+
+    expect(() => buildDataset(wrecked, sources, NOW, POLICY, false)).toThrow(/no easy/);
+    expect(buildDataset(wrecked, sources, NOW, POLICY, true).data.puzzles.length).toBeGreaterThan(100);
+  });
+
   test("throws on a malformed puzzles.json, so the refresher keeps the last good dataset", () => {
     const broken = fixture();
     const read = snapshotOf(broken);

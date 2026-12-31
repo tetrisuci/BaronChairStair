@@ -372,6 +372,12 @@ function applyOverrides(
   });
 }
 
+/** The daily tiers a pool has no puzzle for. A day needs one of each, so any at all is fatal. */
+export function emptyTiers(puzzles: readonly Puzzle[]): DailyTier[] {
+  const tiers = byTier(puzzles);
+  return DAILY_TIERS.filter((tier) => tiers[tier].length === 0);
+}
+
 /**
  * The corrected archive, unless correcting it would leave a tier empty.
  *
@@ -394,8 +400,11 @@ function correctedOrSource(
   overrides: readonly PuzzleOverride[],
 ): { puzzles: Puzzle[]; applied: boolean } {
   const corrected = applyOverrides(sources, overrides);
-  const missing = DAILY_TIERS.filter((tier) => byTier(corrected)[tier].length === 0);
+  const missing = emptyTiers(corrected);
   if (missing.length === 0) return { puzzles: corrected, applied: true };
+  // Empty before anybody corrected anything: not the corrections' doing, and
+  // blaming them would send an officer to revert work that is fine.
+  if (emptyTiers(sources).length > 0) return { puzzles: corrected, applied: true };
   console.warn(
     `[puzzle] ignoring every correction: they leave no ${missing.join(" or ")} puzzle, ` +
       "and a day needs one of each. Revert one through the review tool and restart.",
@@ -452,6 +461,29 @@ export function withPublished(file: readonly Puzzle[], published: readonly Puzzl
 }
 
 /**
+ * Published rows with the file's metadata put back on the ones the file knows.
+ *
+ * For one case only: published ratings that leave a daily tier empty, which is
+ * what a sync of a sheet with no readable metadata tab used to write — every
+ * difficulty 0, every author "unknown". `sync-archive.ts` refuses that now, but
+ * a database already holding it must not keep the server down.
+ *
+ * The metadata and nothing else. The board, the answer and the requirement stay
+ * the row's, because they come off the sheet's other tab and are what runs are
+ * scored against; and a row the file has never heard of stays as it is rather
+ * than being dropped, because a pinned day naming a missing puzzle throws.
+ */
+function withFileMetadata(file: readonly Puzzle[], published: readonly Puzzle[]): Puzzle[] {
+  const known = new Map(file.map((puzzle) => [puzzle.id, puzzle]));
+  return published.map((row) => {
+    const own = known.get(row.id);
+    if (!own) return row;
+    const { title, author, difficulty, set } = own;
+    return { ...row, title, author, difficulty, set };
+  });
+}
+
+/**
  * Everything a run on a puzzle is scored against.
  *
  * A board, queue, hold or target that moves under a player mid-solve scores
@@ -504,6 +536,13 @@ export class PuzzleArchive {
      * player got the source.
      */
     public correctionsApplied: boolean = true,
+    /**
+     * The tiers the published rows left empty, when {@link load} had to put the
+     * file's metadata back to fill them. Empty on every healthy archive. Read
+     * by {@link reconcile}: good enough to start on, never to replace a pool
+     * that is already running.
+     */
+    public tiersRefilled: readonly DailyTier[] = [],
   ) {
     this.byId = new Map(puzzles.map((puzzle) => [puzzle.id, puzzle]));
     this.originalById = new Map(originals.map((puzzle) => [puzzle.id, puzzle]));
@@ -597,24 +636,45 @@ export class PuzzleArchive {
     if (!Array.isArray(list) || list.length === 0) {
       throw new Error(`${path} contains no puzzles`);
     }
-    const file = withPublished(
-      withSolutions(
-        list.map((entry, index) => assertValid(entry, `puzzles.json entry ${index}`)),
-        path,
-      ),
-      published.flatMap((puzzle) => servable(puzzle)),
+    const file = withSolutions(
+      list.map((entry, index) => assertValid(entry, `puzzles.json entry ${index}`)),
+      path,
     );
+    const rows = published.flatMap((puzzle) => servable(puzzle));
     const accepted = community.map((puzzle) =>
       assertValid(puzzle, `accepted puzzle ${puzzle?.id}`),
     );
     // Answers from the tracked archive for anything the two sources above left
     // without one. Additive and shape-matched; see `withFallbackSolutions`.
-    const sources = withFallbackSolutions([...file, ...accepted], answers);
-    const { puzzles, applied } = correctedOrSource(sources, overrides);
+    const assemble = (laid: readonly Puzzle[]) => {
+      const sources = withFallbackSolutions([...withPublished(file, laid), ...accepted], answers);
+      return { sources, ...correctedOrSource(sources, overrides) };
+    };
+    let built = assemble(rows);
+    // The same promise `correctedOrSource` keeps for an officer's corrections,
+    // kept for the published rows: ratings that empty a tier would throw in the
+    // constructor, at module scope, and the server would not start until
+    // somebody repaired the database. See `withFileMetadata`.
+    const emptied = rows.length > 0 ? emptyTiers(built.puzzles) : [];
+    if (emptied.length > 0) {
+      console.warn(
+        `[puzzle] the published puzzles leave no ${emptied.join(" or ")} puzzle, and a day needs ` +
+          "one of each: serving them with the title, author, difficulty and set from " +
+          `${path} where it has them. Put the sheet's metadata tab right and sync again.`,
+      );
+      built = assemble(withFileMetadata(file, rows));
+    }
+    const { sources, puzzles, applied } = built;
     // Last, over the corrected list: a correction can re-derive a requirement,
     // so this has to see what will actually be served. `sources` is left as its
     // author wrote it — the review tool's job is to say what the source says.
-    return new PuzzleArchive(withoutUnmeetableClears(puzzles), sources, dayOptions, applied);
+    return new PuzzleArchive(
+      withoutUnmeetableClears(puzzles),
+      sources,
+      dayOptions,
+      applied,
+      emptied,
+    );
   }
 
   /**
@@ -639,12 +699,18 @@ export class PuzzleArchive {
    *
    * Built through the constructor, so the duplicate-id and empty-tier checks
    * run on the merged pool and a bad one throws here — before anything has
-   * been swapped.
+   * been swapped. So does a pool {@link load} could only fill from the file's
+   * metadata: a start has nothing better, a running archive does.
    */
   static reconcile(
     current: PuzzleArchive,
     next: PuzzleArchive,
   ): { archive: PuzzleArchive; change: ArchiveChange } {
+    if (next.tiersRefilled.length > 0) {
+      throw new Error(
+        `The archive has no ${next.tiersRefilled.join(" or ")} puzzles; a day needs one of each`,
+      );
+    }
     const added: number[] = [];
     const held: number[] = [];
     const puzzles = next.puzzles.map((incoming) => {
@@ -687,6 +753,7 @@ export class PuzzleArchive {
     this.puzzles = next.puzzles;
     this.originals = next.originals;
     this.correctionsApplied = next.correctionsApplied;
+    this.tiersRefilled = next.tiersRefilled;
     this.byId = next.byId;
     this.originalById = next.originalById;
     this.tiers = next.tiers;

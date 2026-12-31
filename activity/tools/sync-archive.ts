@@ -29,6 +29,14 @@
  * that reaches the table has a target somebody can actually be scored against.
  * One that will not replay is reported and skipped.
  *
+ * **A sheet that would break the game is refused whole.** Both tabs are read by
+ * column position, so a renamed tab or an inserted column still builds every
+ * puzzle, each unrated and by "unknown" — and a pool with no easy puzzle is one
+ * the server will not deal from. So the headings are checked before anything is
+ * built, and the pool the sync would leave is checked before it commits. Either
+ * refusal writes nothing, says what to put right in one sentence, and exits
+ * {@link EXIT_REFUSED}.
+ *
  * **On holding the write lock.** Decoding and replaying the whole sheet takes
  * the better part of a second, and doing it inside the transaction held the WAL
  * write lock for all of it. The server waits for another writer's lock, but only
@@ -49,15 +57,18 @@ import { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
+  archiveEntry,
   pendingArchive,
   publishArchive,
+  readPublishedArchive,
   upsertArchive,
   type SyncOutcome,
 } from "../server/archive-rows";
 import type { ClearRequirement, Puzzle } from "../shared/puzzle";
 import { migrateArchive } from "../server/db";
+import { emptyTiers, withPublished } from "../server/puzzles";
 import { archiveMetaOf, CODES_SHEET, META_SHEET, buildPuzzle, indexById } from "./decode-archive";
-import { readSheetTab, TAB_OF } from "./sheet";
+import { readSheetTab, requireColumns, SheetProblem, TAB_OF } from "./sheet";
 
 /**
  * How long to wait for another writer before giving up. Generous: the only
@@ -69,6 +80,15 @@ import { readSheetTab, TAB_OF } from "./sheet";
 const BUSY_TIMEOUT_MS = Number(process.env.SYNC_BUSY_TIMEOUT_MS ?? 10_000);
 import { parseCsv } from "./csv";
 
+/**
+ * The sheet was refused and nothing was written. Apart from 1, which is the
+ * database's fault or a crash, so the bot can send its reader to the sheet
+ * rather than to a terminal (`EXIT_REFUSED` in `client/archive_commands.py`).
+ */
+const EXIT_REFUSED = 3;
+
+/** The club's file, which the server lays the published rows over. */
+const CLUB_FILE = resolve(import.meta.dir, "../data/puzzles.json");
 
 interface Options {
   dryRun: boolean;
@@ -143,6 +163,8 @@ interface Report {
   unwritten: { id: number; reason: string }[];
   /** What `--publish` made playable, or null when it was not asked for. */
   published: number[] | null;
+  /** On file, and with no row on the metadata tab: what was on file was kept. */
+  unlisted: number[];
 }
 
 function record(report: Report, puzzle: Puzzle, outcome: SyncOutcome): void {
@@ -173,6 +195,13 @@ function describe(report: Report, dryRun: boolean): void {
   if (report.published) console.log(`published ${report.published.length} that were waiting`);
   for (const { id, fields } of report.amended) {
     console.log(`  #${id}: ${fields.join(", ")}`);
+  }
+
+  if (report.unlisted.length) {
+    console.log(
+      `\nno row on the "${TAB_OF[META_SHEET]}" tab, so the title, author, difficulty and set ` +
+        `on file were kept: ${report.unlisted.map((id) => `#${id}`).join(", ")}`,
+    );
   }
 
   if (report.failed.length) {
@@ -237,6 +266,64 @@ function describe(report: Report, dryRun: boolean): void {
 
 }
 
+/**
+ * One puzzle as it should be written: with the metadata on file when the
+ * metadata tab has no row for it.
+ *
+ * A missing row says nothing about the puzzle, where a blank cell in a row that
+ * is there says "unrated". Built without one, a published puzzle would lose its
+ * author, rating and set to a line somebody deleted by accident.
+ */
+function keepingMetadata(db: Database, puzzle: Puzzle, report: Report): Puzzle {
+  const filed = archiveEntry(db, puzzle.id)?.puzzle;
+  if (!filed) return puzzle;
+  report.unlisted.push(puzzle.id);
+  const { title, author, difficulty, set } = filed;
+  return { ...puzzle, title, author, difficulty, set };
+}
+
+/**
+ * Throws when what this sync leaves would give some day no puzzle of a tier.
+ *
+ * The pool as the server builds it: the club's file with the published rows
+ * over it, counting the waiting rows when this run is about to publish them.
+ * Officers' corrections and players' puzzles are left out on purpose — the
+ * club's own archive has to be able to deal a day without either.
+ */
+function requireEveryTier(db: Database, publishing: boolean): void {
+  const club = JSON.parse(readFileSync(CLUB_FILE, "utf8")).puzzles as Puzzle[];
+  const waiting = publishing ? pendingArchive(db).map((entry) => entry.puzzle) : [];
+  const missing = emptyTiers(withPublished(club, [...readPublishedArchive(db), ...waiting]));
+  if (missing.length === 0) return;
+  throw new SheetProblem(
+    `This sync would leave no ${missing.join(" or ")} puzzle, and every day needs one of ` +
+      "each, so nothing was synced. Check that the difficulties on the sheet's " +
+      `"${TAB_OF[META_SHEET]}" tab are still filled in, then sync again.`,
+  );
+}
+
+/** Below this many ratings on file, half of them changing is ordinary editing. */
+const RATED_ENOUGH_TO_JUDGE = 20;
+
+function ratedCount(db: Database): number {
+  return db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM archive_puzzles WHERE difficulty > 0").get()!.n;
+}
+
+/**
+ * Throws when more than half the ratings on file would go in one sync.
+ *
+ * {@link requireEveryTier} is satisfied by one puzzle of each, so a sheet whose
+ * difficulty column was mostly cleared got past it, and every day after was
+ * dealt from the handful still rated. A few blanks are ordinary and still sync.
+ */
+function requireMostRatings(before: number, after: number): void {
+  if (before < RATED_ENOUGH_TO_JUDGE || after * 2 >= before) return;
+  throw new SheetProblem(
+    `This sync would take the difficulty off ${before - after} of ${before} puzzles, so nothing was ` +
+      `synced. Check the difficulties on the sheet's "${TAB_OF[META_SHEET]}" tab, then sync again.`,
+  );
+}
+
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
 
@@ -244,14 +331,18 @@ async function main(): Promise<void> {
     readSheetTab(options.from, CODES_SHEET),
     readSheetTab(options.from, META_SHEET),
   ]);
-  const codesById = indexById(parseCsv(codesCsv).slice(1));
-  const metaById = indexById(parseCsv(metaCsv).slice(1));
+  const codesRows = parseCsv(codesCsv);
+  const metaRows = parseCsv(metaCsv);
+  requireColumns(codesRows, CODES_SHEET);
+  requireColumns(metaRows, META_SHEET);
+  const codesById = indexById(codesRows.slice(1));
+  const metaById = indexById(metaRows.slice(1));
 
   // Build everything BEFORE opening the database, let alone a transaction. The
   // replay is the slow part, and it needs no database at all.
   const report: Report = {
     added: [], amended: [], edited: [], unchanged: 0, failed: [], unwritten: [],
-    published: null,
+    published: null, unlisted: [],
   };
   const built: { puzzle: Puzzle; meta: ReturnType<typeof archiveMetaOf> }[] = [];
   for (const [id, codes] of [...codesById].sort(([a], [b]) => a - b)) {
@@ -264,11 +355,11 @@ async function main(): Promise<void> {
     }
   }
 
-  // Same reasoning as the audit: a renamed tab answers 200 with another tab's
-  // CSV, and every id then fails to parse. Syncing "nothing" over a live
-  // archive must not look like a successful no-op.
+  // Same reasoning as the audit: the headings can be right over a tab with
+  // nothing under them. Syncing "nothing" over a live archive must not look
+  // like a successful no-op.
   if (built.length === 0 && report.failed.length === 0) {
-    throw new Error(
+    throw new SheetProblem(
       "the sheet yielded no puzzles at all — nothing was read. Check that the tabs " +
         `are still named "${TAB_OF[CODES_SHEET]}" and "${TAB_OF[META_SHEET]}", and ` +
         "that the document is still shared with anyone who has the link.",
@@ -292,6 +383,7 @@ async function main(): Promise<void> {
     // the loop below, which reads and writes rows and replays nothing:
     // milliseconds, far inside the game's own wait.
     const writeAll = db.transaction(() => {
+      const ratedBefore = ratedCount(db);
       for (const { puzzle, meta } of built) {
         // A SAVEPOINT per puzzle, because the catch below is INSIDE the
         // transaction: without one, a puzzle that throws half-way through its
@@ -299,7 +391,8 @@ async function main(): Promise<void> {
         // puzzle failing must leave that puzzle untouched, not partly written.
         db.run("SAVEPOINT puzzle");
         try {
-          record(report, puzzle, upsertArchive(db, puzzle, now, options.by, meta));
+          const incoming = metaById.has(puzzle.id) ? puzzle : keepingMetadata(db, puzzle, report);
+          record(report, incoming, upsertArchive(db, incoming, now, options.by, meta));
           db.run("RELEASE puzzle");
         } catch (error) {
           db.run("ROLLBACK TO puzzle");
@@ -308,6 +401,10 @@ async function main(): Promise<void> {
           report.unwritten.push({ id: puzzle.id, reason: (error as Error).message });
         }
       }
+      // Inside the transaction, so a refusal takes every write above with it,
+      // and before the dry run ends, so a dry run says it too.
+      requireEveryTier(db, options.publish);
+      requireMostRatings(ratedBefore, ratedCount(db));
       if (options.dryRun) throw new DryRun();
     });
     try {
@@ -358,5 +455,11 @@ function isLocked(error: unknown): boolean {
 }
 
 if (import.meta.main) {
-  await main();
+  try {
+    await main();
+  } catch (error) {
+    if (!(error instanceof SheetProblem)) throw error;
+    console.error(error.message);
+    process.exitCode = EXIT_REFUSED;
+  }
 }

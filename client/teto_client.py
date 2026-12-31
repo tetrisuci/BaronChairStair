@@ -21,6 +21,8 @@ import json
 import subprocess
 import threading
 import itertools
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -31,8 +33,20 @@ class TetoError(Exception):
     """Raised when the teto server returns an error response."""
 
 
+class TetoTimeout(TetoError):
+    """Raised when the server took too long. It has been killed by then."""
+
+
 class TetoServerNotRunning(RuntimeError):
     """Raised when a request is made but the server is not started."""
+
+
+#: How long the bridge may take over one step — starting up, or one replay —
+#: before it is killed. A long match takes about a second, so this is for a
+#: replay that would never finish: without it the caller's thread waits for good
+#: and the bridge keeps a core busy even after the bot is gone. Kept under the
+#: bot's 20 s stop grace (lifecycle.DEFAULT_GRACE_S), so a stop outlasts it.
+DEADLINE_S = 15.0
 
 
 # ─── Client ───────────────────────────────────────────────────────────────────
@@ -49,17 +63,21 @@ class TetoClient:
                     Defaults to a 'server' folder next to this file.
         bun_path:   Path to the bun executable. Defaults to 'bun' (assumes
                     it is on PATH).
+        deadline_s: Seconds the server may take to start, and to answer each
+                    request, before it is killed and TetoTimeout is raised.
     """
 
     def __init__(
         self,
         server_dir: str | Path | None = None,
         bun_path: str = "bun",
+        deadline_s: float = DEADLINE_S,
     ):
         if server_dir is None:
             server_dir = Path(__file__).parent / "server"
         self.server_dir = Path(server_dir)
         self.bun_path = bun_path
+        self.deadline_s = deadline_s
 
         self._proc: subprocess.Popen | None = None
         self._lock = threading.Lock()
@@ -84,7 +102,8 @@ class TetoClient:
         )
 
         # Wait for the ready signal
-        ready_line = self._proc.stdout.readline()
+        with self._deadline():
+            ready_line = self._proc.stdout.readline()
         if not ready_line:
             stderr = self._proc.stderr.read()
             raise RuntimeError(
@@ -115,6 +134,36 @@ class TetoClient:
 
     # ── Core RPC ──────────────────────────────────────────────────────────────
 
+    @contextmanager
+    def _deadline(self) -> Iterator[None]:
+        """
+        Kills the server if the block is still running after `deadline_s`.
+
+        Killing is what frees the caller too: a blocking read on a pipe cannot be
+        given a timeout, but it returns as soon as the other end closes. SIGKILL
+        rather than SIGTERM, because the point is that it cannot be refused.
+        """
+        proc = self._proc
+        expired = threading.Event()
+
+        def expire() -> None:
+            expired.set()
+            proc.kill()
+
+        timer = threading.Timer(self.deadline_s, expire)
+        timer.daemon = True
+        timer.start()
+        try:
+            yield
+        except BrokenPipeError:
+            # Killed while the request was still being written to it.
+            if not expired.is_set():
+                raise
+        finally:
+            timer.cancel()
+        if expired.is_set():
+            raise TetoTimeout(f"gave up after {self.deadline_s:g} seconds")
+
     def _request(self, action: str, **kwargs: Any) -> dict:
         """Send one request and return the parsed response. Thread-safe."""
         if self._proc is None:
@@ -125,7 +174,7 @@ class TetoClient:
         req_id = str(next(self._id_counter))
         payload = json.dumps({"id": req_id, "action": action, **kwargs})
 
-        with self._lock:
+        with self._lock, self._deadline():
             self._proc.stdin.write(payload + "\n")
             self._proc.stdin.flush()
             raw = self._proc.stdout.readline()
@@ -181,6 +230,8 @@ class TetoClient:
 
         Raises:
             TetoError: if the server cannot parse the replay.
+            TetoTimeout: if it took longer than `deadline_s`. The server has
+                been killed, so this client is finished.
         """
         return self._request("parse_replay", replay=replay_json)
 

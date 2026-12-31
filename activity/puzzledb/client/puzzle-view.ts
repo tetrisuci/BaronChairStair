@@ -69,6 +69,12 @@ export interface PuzzleView {
   addBody(body: SitePuzzleBody, index: SiteIndex): void;
   /** The line `#line-N` opened the answers on, once its lines arrived; null before then, or for none. */
   readonly openedLine: number | null;
+  /**
+   * Where the page is one column and an answer is open, scrolls its controls to
+   * the bottom of the window, which leaves the board they step in view above
+   * them. False, and no scroll, anywhere else.
+   */
+  showControls(): boolean;
   /** Gives up the answer's keyboard. Called when the page moves on. */
   detach(): void;
 }
@@ -83,6 +89,9 @@ export interface PuzzleOptions {
 export const ANSWER_ID = "answer";
 /** The answers' own anchor, inside that panel: where the game's "every line" link lands, shut. */
 export const LINES_ID = "lines";
+
+/** When the board and the rail stand side by side: the breakpoint of `.pdb-puzzle__body` in site.css. */
+const SIDE_BY_SIDE = "(min-width: 780px)";
 
 /** `#line-2`: one spelling, as a path has one — no zero, no leading zero, no case variant. */
 const LINE_HASH = /^#line-([1-9][0-9]{0,5})$/;
@@ -171,6 +180,8 @@ interface AnswerPanel {
   setLines(lines: readonly SiteLine[]): void;
   /** The line the address opened the panel on, once it has. */
   openedLine(): number | null;
+  /** {@link PuzzleView.showControls}. */
+  showControls(): boolean;
   detach(): void;
 }
 
@@ -224,6 +235,17 @@ function answerPanel(puzzle: SitePuzzle, onView: (view: BoardView) => void, want
     draw();
     play();
   };
+  const showControls = () => {
+    const win = body.ownerDocument.defaultView;
+    if (!replay || !win || win.matchMedia(SIDE_BY_SIDE).matches) return false;
+    replay.element.scrollIntoView({ block: "end" });
+    return true;
+  };
+  /** The button's press. The controls it opens take more room than it did, so they are brought into view. */
+  const press = () => {
+    reveal();
+    showControls();
+  };
   function draw(): void {
     const all = choices();
     if (all.length === 0) {
@@ -232,7 +254,7 @@ function answerPanel(puzzle: SitePuzzle, onView: (view: BoardView) => void, want
     }
     if (!replay) {
       const label = all.length === 1 ? "Show the answer" : "Show the answers";
-      const button = el("button", { class: "btn btn--primary", text: label, attrs: { type: "button" }, on: { click: reveal } });
+      const button = el("button", { class: "btn btn--primary", text: label, attrs: { type: "button" }, on: { click: press } });
       replaceChildren(body, el("p", { class: "note", text: answersIntro(puzzle, all) }), button);
       return;
     }
@@ -268,6 +290,7 @@ function answerPanel(puzzle: SitePuzzle, onView: (view: BoardView) => void, want
       if (!openWanted()) draw();
     },
     openedLine: () => opened,
+    showControls,
     detach: () => replay?.detach(),
   };
 }
@@ -363,6 +386,7 @@ export function createPuzzleView(
     get openedLine() {
       return answer.openedLine();
     },
+    showControls: () => answer.showControls(),
     detach: () => answer.detach(),
   };
 }

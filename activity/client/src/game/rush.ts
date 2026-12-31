@@ -30,7 +30,7 @@ const ADVANCE_MS = 420;
  * keypress or an impatient double-tap must not spend the pair in one go. It is
  * short enough that deliberately skipping twice in a row never feels blocked.
  */
-const SKIP_GUARD_MS = 350;
+export const SKIP_GUARD_MS = 350;
 
 /**
  * The server's slack on the five minutes: a hand-in arriving up to this long
@@ -115,12 +115,15 @@ export class RushSession {
   private readonly segments: RushSegment[] = [];
   private readonly startedAt = Date.now();
   private tickHandle = 0;
+  /** Rings the buzzer when no frame will; see {@link startClock}. */
+  private buzzer: ReturnType<typeof setTimeout> | null = null;
   private advanceHandle: ReturnType<typeof setTimeout> | null = null;
   private lastSkipAt = 0;
 
   constructor(
     private readonly puzzles: readonly PuzzlePrompt[],
-    private readonly handling: Handling,
+    /** What every puzzle of this rush is played under, and so handed in under. */
+    readonly handling: Handling,
     private readonly durationMs: number,
     private readonly skips: number,
     private readonly callbacks: RushCallbacks,
@@ -139,6 +142,12 @@ export class RushSession {
    * is exactly right for a single puzzle and exactly wrong here: the five
    * minutes are already running while they sit and read the board, and a
    * countdown that does not move until the first keypress would be lying.
+   *
+   * The buzzer has a timer beside the frames, because a hidden tab is given no
+   * frames at all: a rush left for another tab was only handed in when the
+   * player came back, by which time the server had stopped accepting it.
+   * Timers are slowed down in a hidden tab, not stopped, and the server's grace
+   * covers that. Whichever gets there first, {@link finish} runs once.
    */
   private startClock(): void {
     const step = () => {
@@ -147,9 +156,12 @@ export class RushSession {
       else if (!this.run?.isRunning) this.paint();
     };
     this.tickHandle = requestAnimationFrame(step);
+    this.buzzer = setTimeout(() => this.finish(), this.remainingMs());
   }
 
   private stopClock(): void {
+    if (this.buzzer !== null) clearTimeout(this.buzzer);
+    this.buzzer = null;
     if (this.tickHandle !== 0) cancelAnimationFrame(this.tickHandle);
     this.tickHandle = 0;
     if (this.advanceHandle !== null) clearTimeout(this.advanceHandle);

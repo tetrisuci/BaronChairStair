@@ -275,9 +275,36 @@ export interface DuelIntroCallbacks {
   readonly onBack: () => void;
 }
 
+/** Where a player whose sign-in belongs to no server is playing from. */
+export type NoServer = "browser" | "discord";
+
+/**
+ * Why a player with no server sees none of the club's rooms, and the way out.
+ *
+ * Two ways out, because there are two ways in. A browser's sign-in takes the
+ * server the player last filed a result from, so it needs one filed in Discord
+ * and then a new sign-in; the activity takes the server it was opened in.
+ */
+const NO_SERVER: Record<NoServer, string> = {
+  browser:
+    "This sign-in is not linked to a Discord server, so you cannot see or join the club's " +
+    "rooms, and the club cannot see yours. To link it: open this activity once inside the " +
+    "club's Discord server, finish a daily puzzle or a ranked rush there that you have not " +
+    "finished today, then sign out here and sign in again.",
+  discord:
+    "This was not opened from a Discord server, so you cannot see or join the club's rooms, " +
+    "and the club cannot see yours. Close it, then open it again inside the club's Discord server.",
+};
+
 export interface DuelIntro {
   readonly element: HTMLElement;
-  setLobbies(open: readonly DuelView[]): void;
+  /** The rooms to choose from. `noServer` for a player who belongs to no server. */
+  setLobbies(open: readonly DuelView[], noServer?: NoServer | null): void;
+}
+
+interface LobbyRow {
+  readonly element: HTMLElement;
+  readonly rules: HTMLElement;
 }
 
 export function createDuelIntro(callbacks: DuelIntroCallbacks): DuelIntro {
@@ -290,12 +317,32 @@ export function createDuelIntro(callbacks: DuelIntroCallbacks): DuelIntro {
   const backButton = el("button", { class: "btn", text: "Back to the daily" });
   backButton.addEventListener("click", () => callbacks.onBack());
 
+  const noServerNote = el("p", { class: "note", text: "" });
+  noServerNote.hidden = true;
   const heading = el("p", { class: "explore__count", text: "" });
   const list = el("div", { class: "explore__list" });
+  const rows = new Map<string, LobbyRow>();
+
+  const addRow = (duel: DuelView): LobbyRow => {
+    const rules = el("span", { class: "explore__meta", text: "" });
+    const element = el(
+      "button",
+      { class: "explore__item" },
+      el("span", { class: "explore__id", text: "join" }),
+      el("span", { class: "explore__title", text: duel.players[0]?.username ?? "someone" }),
+      rules,
+    );
+    element.addEventListener("click", () => callbacks.onJoin(duel.id));
+    list.append(element);
+    const row = { element, rules };
+    rows.set(duel.id, row);
+    return row;
+  };
 
   const element = panel(
     "1v1",
     { class: "explore" },
+    noServerNote,
     el("div", { class: "btnrow" }, openButton, backButton),
     heading,
     list,
@@ -303,24 +350,33 @@ export function createDuelIntro(callbacks: DuelIntroCallbacks): DuelIntro {
 
   return {
     element,
-    setLobbies(open) {
-      heading.textContent = open.length
-        ? `${open.length} open room${open.length === 1 ? "" : "s"} in this server`
-        : "No rooms open here. Open one and wait for somebody.";
-      replaceChildren(
-        list,
-        ...open.map((duel) => {
-          const row = el(
-            "button",
-            { class: "explore__item" },
-            el("span", { class: "explore__id", text: "join" }),
-            el("span", { class: "explore__title", text: duel.players[0]?.username ?? "someone" }),
-            el("span", { class: "explore__meta", text: describe(duel.settings) }),
-          );
-          row.addEventListener("click", () => callbacks.onJoin(duel.id));
-          return row;
-        }),
-      );
+    setLobbies(open, noServer = null) {
+      noServerNote.hidden = noServer === null;
+      noServerNote.textContent = noServer === null ? "" : NO_SERVER[noServer];
+      const rooms = `${open.length} open room${open.length === 1 ? "" : "s"}`;
+      if (noServer !== null) {
+        // Players without a server do share a list, but only with each other.
+        heading.textContent = open.length
+          ? `${rooms} from other players without a server`
+          : "No open rooms from other players without a server.";
+      } else {
+        heading.textContent = open.length
+          ? `${rooms} in this server`
+          : "No rooms open here. Open one and wait for somebody.";
+      }
+      // Kept rather than rebuilt: the list changes while somebody is choosing
+      // from it, and replacing a row drops the focus on it and any click that
+      // is half way through.
+      const listed = new Set(open.map((duel) => duel.id));
+      for (const [id, row] of rows) {
+        if (listed.has(id)) continue;
+        row.element.remove();
+        rows.delete(id);
+      }
+      for (const duel of open) {
+        const row = rows.get(duel.id) ?? addRow(duel);
+        row.rules.textContent = describe(duel.settings);
+      }
     },
   };
 }
@@ -533,9 +589,12 @@ export interface DuelPanel {
   update(duel: DuelView, selfId: string, remainingMs: number): void;
   setOpponent(progress: DuelProgress): void;
   say(message: string): void;
+  /** Rush mode: how many skips are left on the puzzle just dealt. */
+  setSkips(left: number): void;
 }
 
-export function createDuelPanel(): DuelPanel {
+/** @param onSkip the same as the skip key, for somebody with no keyboard. */
+export function createDuelPanel(onSkip: () => void = () => {}): DuelPanel {
   const clock = el("span", { class: "rush__clock", text: "—" });
   const you = el("span", { class: "stat__value", text: "0" });
   const them = el("span", { class: "stat__value", text: "0" });
@@ -546,6 +605,21 @@ export function createDuelPanel(): DuelPanel {
   const row = (key: string, value: HTMLElement) =>
     el("div", { class: "stat" }, el("span", { class: "stat__key", text: key }), value);
 
+  const skip = el("button", {
+    class: "btn btn--small",
+    text: "Skip",
+    title: "Leave this puzzle for the next one",
+    on: {
+      click: () => {
+        // Not left focused: Enter would press it again, and a skip is spent.
+        skip.blur();
+        onSkip();
+      },
+    },
+  });
+  // Only a rush has skips; a round is one puzzle, for both.
+  const skipRow = el("div", { class: "btnrow", attrs: { hidden: true } }, skip);
+
   const element = panel(
     "Versus",
     { class: "panel--tinted" },
@@ -555,6 +629,7 @@ export function createDuelPanel(): DuelPanel {
     row("Them", them),
     // A bar, never a board: how far along, with no hint of how they got there.
     el("div", { class: "meter__track" }, opponentBar),
+    skipRow,
     note,
   );
 
@@ -566,6 +641,7 @@ export function createDuelPanel(): DuelPanel {
       const other = duel.players.find((player) => player.id !== selfId);
       you.textContent = String(mine?.score ?? 0);
       them.textContent = String(other?.score ?? 0);
+      skipRow.hidden = duel.settings.mode !== "rush";
       roundLabel.textContent =
         duel.settings.mode === "rush" ? "rush" : `${duel.round} of ${duel.settings.rounds}`;
       const seconds = Math.max(0, remainingMs) / SECOND_MS;
@@ -580,6 +656,11 @@ export function createDuelPanel(): DuelPanel {
 
     say(message) {
       note.textContent = message;
+    },
+
+    setSkips(left) {
+      skip.disabled = left <= 0;
+      skip.textContent = `Skip (${Math.max(0, left)} left)`;
     },
   };
 }

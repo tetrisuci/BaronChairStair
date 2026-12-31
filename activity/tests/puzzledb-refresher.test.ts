@@ -133,6 +133,8 @@ interface World {
   versionFails: unknown;
   readFails: unknown;
   buildFails: unknown;
+  /** Tiers the published rows would leave empty. */
+  refilled: string[];
   readonly reads: Array<{ clockToday: number; firstTieredDay: number }>;
   readonly built: Dataset[];
   readonly opened: FakeHandle[];
@@ -216,6 +218,7 @@ function quietWorld(): World {
     versionFails: null,
     readFails: null,
     buildFails: null,
+    refilled: [],
     reads: [],
     built: [],
     opened: [],
@@ -246,7 +249,8 @@ function fakeCollaborators(world: World): Pick<RefresherDependencies, "open" | "
       world.reads.push({ clockToday, firstTieredDay });
       return world.snapshot;
     },
-    build: (snapshot, _sources, builtAt) => {
+    build: (snapshot, _sources, builtAt, _policy, acceptRefilled) => {
+      if (!acceptRefilled && world.refilled.length > 0) throw new Error(`the archive has no ${world.refilled.join(" or ")} puzzles of its own`);
       if (world.buildFails !== null) throw world.buildFails;
       const dataset = fakeDataset(snapshot, builtAt);
       world.built.push(dataset);
@@ -377,6 +381,23 @@ describe("with fake collaborators", () => {
     refresher.check();
 
     expect(world.reads.map((read) => read.clockToday)).toEqual([TODAY, TODAY + 1]);
+  });
+
+  test("keeps the last good dataset over one that had to fill an empty tier, and takes that one over nothing", () => {
+    const empty = fakeRefresher();
+    empty.world.refilled = ["easy"];
+    empty.refresher.check();
+    expect(empty.refresher.current()).not.toBeNull();
+
+    const { refresher, world } = fakeRefresher();
+    refresher.check();
+    const good = refresher.current();
+    world.refilled = ["easy"];
+    world.version += 1;
+    world.snapshot = snapshotOf(pinsThrough(TODAY - 2));
+    refresher.check();
+    expect(refresher.current()).toBe(good);
+    expect(refresher.status().failing).toContain("no easy puzzles");
   });
 
   test("keeps serving the last good dataset when a rebuild throws, logs once per distinct failure, and logs the recovery", () => {

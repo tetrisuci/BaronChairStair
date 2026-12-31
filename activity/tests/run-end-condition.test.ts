@@ -52,12 +52,11 @@ describe("the run's end condition", () => {
     // reason it is a count.
     //
     // They used to call `solvesPuzzle` inline, five times over. They now call
-    // one method, because the answer stopped being a pure function of the
-    // running totals: a run that does not solve as played is re-scored on its
-    // placements first, since the same squares can be worth two different
-    // amounts depending on the kick that reached them. See `credit.ts`. An
-    // exit left on the inline call would skip that and tell a player they
-    // failed a puzzle they solved.
+    // one method, so that no exit can answer it from anything but the credited
+    // totals: the same squares can be worth two different amounts depending on
+    // the kick that reached them. See `credit.ts`. An exit that judged what the
+    // engine gave at the time would tell a player they failed a puzzle they
+    // solved.
     //
     // Exact, not `>=`. This test exists so that adding an end point is a
     // deliberate act rather than a silent one, and a `>=` cannot fail on an
@@ -66,8 +65,8 @@ describe("the run's end condition", () => {
     expect(
       exits.length,
       "The number of run-ending decisions in runner.ts changed. Each one must ask\n" +
-        "`this.solved()` — which applies the full condition AND credits the placements\n" +
-        "before answering. Update this count once the new site is converted.",
+        "`this.solved()` — which applies the full condition to the credited totals.\n" +
+        "Update this count once the new site is converted.",
     ).toBe(5);
   });
 
@@ -75,15 +74,15 @@ describe("the run's end condition", () => {
     const source = readFileSync(RUNNER, "utf8");
     const full = [...source.matchAll(/\bsolvesPuzzle\s*\(/g)];
 
-    // Both inside `solved()`: once to take a run that already solves at its
-    // word, and once on the credited totals. A third would be an exit that had
-    // gone back to deciding for itself.
+    // Inside `solved()`, on the credited totals. A second would be an exit that
+    // had gone back to deciding for itself — or a run taken at its word as
+    // played, which the server never does.
     expect(
       full.length,
       "`solvesPuzzle` is called somewhere other than `solved()` in runner.ts.\n" +
-        "A run-ending branch that asks it directly skips the placement credit and\n" +
+        "A run-ending branch that asks it directly can be handed uncredited totals and\n" +
         "will fail a player on a puzzle they solved. Route it through `this.solved()`.",
-    ).toBe(2);
+    ).toBe(1);
   });
 });
 

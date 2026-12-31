@@ -199,22 +199,26 @@ export class PuzzleRun {
   private lastTimestamp = 0;
   private rafHandle = 0;
 
+  /** What {@link placed} is worth, credited: see {@link score}. */
   private attack = 0;
   private piecesPlaced = 0;
-  private clears: ClearName[] = [];
+  private clears: readonly ClearName[] = [];
   /**
    * Every placement the puzzle's own pieces have made, with what the engine
    * gave it at the time.
    *
-   * The verdict is taken on these rather than on the running totals, because
-   * the same squares can score two ways depending on the kick that reached
-   * them and the puzzle's target was set by the better one. See `credit.ts`.
+   * The verdict is taken on these, because the same squares can score two ways
+   * depending on the kick that reached them and the puzzle's target was set by
+   * the better one. See `credit.ts`.
+   *
+   * Always as played, never overwritten with what crediting made of it. A T
+   * renamed here to the T-spin it was worth would hide that the live engine
+   * broke back-to-back on it, and every clear after it would stay under-scored
+   * with nothing left in the list to say so.
    */
   private placed: ScoredPlacement[] = [];
   /** Squares the falling piece is about to lock on, read on the way in. */
   private cellsBeforeLock: TargetCells = [];
-  /** Whether {@link solved} has already re-scored the list as it now stands. */
-  private credited = false;
   private resets = 0;
   private firstInputFrame: number | null = null;
   /**
@@ -410,16 +414,14 @@ export class PuzzleRun {
       }
       this.piecesPlaced++;
       const attack = lock.garbage.reduce((total, value) => total + value, 0);
-      this.attack += attack;
       const clear = nameClear(lock, this.engine.board.perfectClear);
-      if (clear) this.clears.push(clear);
       // Kept so the verdict can be taken on the placements rather than on the
       // route that reached them. Appended here, inside the ledger's own guard,
       // so the engine's padding never joins the list.
       this.placed.push({ piece, cells: this.cellsBeforeLock, clear, attack });
-      // A re-score is only ever as good as the list it reads, and the list has
-      // just grown.
-      this.credited = false;
+      // A rebuild scores once, when it has every placement back: scoring each
+      // one again on the way would replay the whole list once per piece.
+      if (!this.replaying) this.score();
       // Only a live placement moves the boundary. During a replay the log is
       // already whole, so `events.length` is its total rather than the
       // position reached — recording it would collapse every checkpoint onto
@@ -479,7 +481,6 @@ export class PuzzleRun {
     this.piecesPlaced = 0;
     this.clears = [];
     this.placed = [];
-    this.credited = false;
     this.checkpoints = [];
     this.undone = [];
     this.firstInputFrame = null;
@@ -664,7 +665,6 @@ export class PuzzleRun {
     this.piecesPlaced = 0;
     this.clears = [];
     this.placed = [];
-    this.credited = false;
     this.pending = [];
     // Folded from the log rather than emptied: `input` treats `held` as the
     // truth about what is down, so a set that disagrees with the log turns the
@@ -689,6 +689,9 @@ export class PuzzleRun {
     } finally {
       this.replaying = false;
     }
+    // No exit has to be asked again: a run that had ended could not be undone,
+    // so no prefix of this log is one that ends it.
+    this.score();
 
     if (this.phase === "ready" && this.events.length > 0) {
       this.phase = "playing";
@@ -1559,33 +1562,34 @@ export class PuzzleRun {
   }
 
   /**
+   * Takes the score from the placements so far, exactly as the server will.
+   *
+   * The same squares can be worth two different amounts depending on the kick
+   * that reached them, and the puzzle's target was derived from the better one.
+   * See `credit.ts` for why that asymmetry existed and whom it punished.
+   *
+   * `verifyRun` credits the whole list of placements as they were played, so
+   * this does too, after every lock and every rebuild: one call, on the same
+   * list, for the same answer. The meter, the results card and the sheet the
+   * server is sent then all say the same thing, and a run the server would
+   * accept is never one the client called failed. That matters more than it
+   * sounds, because a run the client calls failed is never submitted.
+   *
+   * It costs nothing until a T clears lines without being credited a T-spin,
+   * which is nearly every run. See `mayBeUnderCredited`.
+   */
+  private score(): void {
+    const scored = creditPlacements(this.setup, this.handling, this.placed) ?? this.placed;
+    this.attack = total(scored);
+    this.clears = clearsOf(scored);
+  }
+
+  /**
    * Whether the run has solved the puzzle — the only question five different
-   * exits ask, and now the only place that answers it.
-   *
-   * A run that already solves as played is taken at its word and costs nothing.
-   * One that does not is re-scored on its placements first, because the same
-   * squares can be worth two different amounts depending on the kick that
-   * reached them and the puzzle's target was derived from the better one. See
-   * `credit.ts` for why that asymmetry existed and whom it punished.
-   *
-   * The re-score runs at most once per placement, and only on a run carrying a
-   * T that cleared lines without being credited a T-spin — so an ordinary run
-   * never pays for it. The credited totals replace the played ones outright:
-   * the meter, the results card and the sheet the server is sent must all say
-   * the same thing, and `creditPlacements` can only ever raise a score.
-   *
-   * This has to happen on the client at all, rather than being left to the
-   * server, because a run the client calls failed is never submitted.
+   * exits ask, and the only place that answers it. The totals it reads are
+   * already the credited ones: see {@link score}.
    */
   private solved(): boolean {
-    if (solvesPuzzle(this.attack, this.clears, this.puzzle)) return true;
-    if (this.credited) return false;
-    this.credited = true;
-    const credited = creditPlacements(this.setup, this.handling, this.placed);
-    if (!credited) return false;
-    this.placed = credited;
-    this.attack = total(credited);
-    this.clears = clearsOf(credited);
     return solvesPuzzle(this.attack, this.clears, this.puzzle);
   }
 

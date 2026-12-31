@@ -169,12 +169,10 @@ describe.if(hasSolutions)("every other puzzle is untouched", () => {
  * Every test above exercises the function in isolation, so the fix could be
  * deleted from the scoring authority and nothing would say so.
  *
- * A source check rather than a behavioural one, and the limitation is worth
- * stating plainly: proving it behaviourally needs an input log that takes the
- * *losing* kick, which means generating ticks for a deliberately worse route
- * and feeding them to `verifyRun`. That is worth building and is not built.
- * Until it is, this at least makes deleting either call site a loud act rather
- * than a silent one — the same job `run-end-condition.test.ts` does next door.
+ * A source check rather than a behavioural one, so that deleting either call
+ * site is a loud act and says which rule it broke — the same job
+ * `run-end-condition.test.ts` does next door. The behavioural half plays the
+ * losing routes for real, through both sides: `client-server-verdict.test.ts`.
  */
 describe("both scoring authorities actually credit", () => {
   const read = (...parts: string[]) => readFileSync(join(import.meta.dir, "..", ...parts), "utf8");

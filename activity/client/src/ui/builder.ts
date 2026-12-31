@@ -41,6 +41,7 @@ import { COLUMNS } from "@shared/blueprint/playfield";
 import { BlueprintDecodeError } from "@shared/blueprint/decode";
 import type { PuzzlePrompt } from "@shared/puzzle";
 import type { BoardView } from "../render/board";
+import type { Spot } from "../game/pointer";
 import type { RunSnapshot } from "../game/runner";
 import { MINO_INK } from "../render/skin";
 import { pieceGlyph } from "../render/piece-glyph";
@@ -124,6 +125,18 @@ export interface Builder {
   readonly board: HTMLElement;
   readonly left: HTMLElement;
   readonly right: HTMLElement;
+  /**
+   * The grid as a gesture surface, for as long as a test is on it.
+   *
+   * Handed out rather than wired in here for the reason `onTest` gives: the app
+   * owns the run, so the app attaches the pointer play and takes it off again.
+   * What only this side knows is the element and how its pixels read as squares.
+   */
+  readonly playSurface: {
+    readonly element: HTMLElement;
+    /** Fractional and unclamped, rows counting up from the floor — see `PointerBoard`. */
+    readonly sampleAt: (localX: number, localY: number) => Spot;
+  };
   /** One frame of a test run, painted onto the cells the author paints on. */
   readonly showTest: (view: BoardView, snapshot: RunSnapshot) => void;
   /** Give the board back to the palette. A no-op when nothing is playing. */
@@ -798,34 +811,42 @@ export function createBuilder(callbacks: BuilderCallbacks, guest: boolean): Buil
   // ── Painting ───────────────────────────────────────────────────────────────
 
   /**
-   * Which cell a pointer is over, by arithmetic rather than `elementFromPoint`.
+   * A point on the grid, in squares across and squares down from the top.
    *
-   * Exact because neither `.build__grid` nor `.build__row` carries a gap — the
-   * ruling is an inset shadow on each cell, not a gutter. It also means touch
-   * drags work and no DOM query runs per move.
+   * Fractional and unclamped, from the grid's own top-left corner. Both readers
+   * of the board go through here — the brush, which floors it to a cell, and a
+   * test run's gestures, which want the travel between squares as well.
    *
    * The measurement is the *content* box. `getBoundingClientRect` gives the
    * border box, and `.build__grid` has a 2px border the rows are laid out
    * inside: dividing the border box by ten puts every seam up to two pixels
    * out, which lands a click near a column edge one column over.
    */
-  function cellUnder(event: PointerEvent): number {
+  function squareAt(localX: number, localY: number): { across: number; down: number } {
     const box = grid.getBoundingClientRect();
     // `clientWidth`/`clientLeft` are the content box, and read 0 where nothing
     // is laid out at all (happy-dom) — there the border box is the best there
     // is, and it is what the test supplies.
     const width = grid.clientWidth || box.width;
     const height = grid.clientHeight || box.height;
-    const column = clamp(
-      0,
-      Math.floor((event.clientX - box.left - grid.clientLeft) / (width / COLUMNS)),
-      COLUMNS - 1,
-    );
-    const fromTop = clamp(
-      0,
-      Math.floor((event.clientY - box.top - grid.clientTop) / (height / MAX_ROWS)),
-      MAX_ROWS - 1,
-    );
+    return {
+      across: (localX - grid.clientLeft) / (width / COLUMNS),
+      down: (localY - grid.clientTop) / (height / MAX_ROWS),
+    };
+  }
+
+  /**
+   * Which cell a pointer is over, by arithmetic rather than `elementFromPoint`.
+   *
+   * Exact because neither `.build__grid` nor `.build__row` carries a gap — the
+   * ruling is an inset shadow on each cell, not a gutter. It also means touch
+   * drags work and no DOM query runs per move.
+   */
+  function cellUnder(event: PointerEvent): number {
+    const box = grid.getBoundingClientRect();
+    const { across, down } = squareAt(event.clientX - box.left, event.clientY - box.top);
+    const column = clamp(0, Math.floor(across), COLUMNS - 1);
+    const fromTop = clamp(0, Math.floor(down), MAX_ROWS - 1);
     return cellIndex(column, MAX_ROWS - 1 - fromTop);
   }
 
@@ -862,9 +883,12 @@ export function createBuilder(callbacks: BuilderCallbacks, guest: boolean): Buil
   grid.addEventListener("pointerdown", (event) => {
     event.preventDefault();
     if (testing) {
-      // The board belongs to the run. Focus still moves, which is how somebody
-      // who tabbed into the rails gets the keyboard back onto the game.
-      grid.focus();
+      // The board belongs to the run, and the press to the pointer play the app
+      // has put on this grid. Focus still moves, which is how somebody who
+      // tabbed into the rails gets the keyboard back onto the game — without
+      // scrolling, which would slide the board out from under the finger that
+      // has just landed on it.
+      grid.focus({ preventScroll: true });
       return;
     }
     endStroke();
@@ -1036,5 +1060,20 @@ export function createBuilder(callbacks: BuilderCallbacks, guest: boolean): Buil
   close.addEventListener("click", () => callbacks.onClose());
 
   render();
-  return { board, left, right, showTest, endTest, keepSolve, keptSolve: () => kept };
+  return {
+    board,
+    left,
+    right,
+    playSurface: {
+      element: grid,
+      sampleAt: (localX, localY) => {
+        const { across, down } = squareAt(localX, localY);
+        return { column: across, row: MAX_ROWS - down };
+      },
+    },
+    showTest,
+    endTest,
+    keepSolve,
+    keptSolve: () => kept,
+  };
 }

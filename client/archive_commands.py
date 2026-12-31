@@ -79,10 +79,12 @@ MAX_IDS_LISTED = 15
 #: `sync-archive` distinguishes its exits, and treating any non-zero as failure
 #: would report the tool's expected work as a fault. 1 means rows it could not
 #: write, which is the sync not doing its job; 2 means content edits landed,
-#: which is normal but is the one thing somebody has to go and read.
+#: which is normal but is the one thing somebody has to go and read; 3 means it
+#: refused the sheet and wrote nothing, and its output says what to fix there.
 EXIT_OK = 0
 EXIT_UNWRITTEN = 1
 EXIT_EDITED = 2
+EXIT_REFUSED = 3
 
 #: One sync at a time, in this process.
 #:
@@ -286,13 +288,15 @@ def verdict(code: int, dry_run: bool) -> str:
     content when nothing had been written at all.
 
     Exit 1 does **not** say the sheet was read. `sync-archive.ts` invokes
-    `main()` as a bare top-level await with no catch, so an uncaught throw —
-    the sheet answering an HTML sign-in page because it stopped being shared, a
-    renamed tab, a network failure — exits 1 exactly like the rows-would-not-
+    `main()` as a top-level await that catches only its own refusals, so any
+    other throw — the sheet answering an HTML sign-in page because it stopped
+    being shared, a network failure — exits 1 exactly like the rows-would-not-
     write case it documents. The two are indistinguishable from out here, so
     the wording covers both and sends somebody to the output above it rather
-    than asserting a successful read. The narrower sentence belongs in the tool,
-    behind a distinct exit code.
+    than asserting a successful read.
+
+    Exit 3 is the refusal, and the one failure whose fix is not at a terminal:
+    a renamed tab, a moved column, or ratings that would leave a day short.
     """
     if code == EXIT_OK:
         return "Sheet read, nothing left over." if dry_run else "Synced and published."
@@ -305,6 +309,11 @@ def verdict(code: int, dry_run: bool) -> str:
         return (
             "Synced and published, and some puzzles changed content — the lines "
             "above are worth reading."
+        )
+    if code == EXIT_REFUSED:
+        return (
+            "Nothing was written, and players still have the puzzles they had. The "
+            "output above says what to put right in the spreadsheet."
         )
     if code == EXIT_UNWRITTEN:
         return (
@@ -429,10 +438,11 @@ async def archive_sync(
             dry_run=dry_run, by=f"discord:{label}", on_start=opened
         )
         # Inside the lock, so two syncs cannot interleave reloads. Not after a
-        # dry run, which published nothing, nor after a sync that never
-        # started (-1). Every other exit reloads: rows that did write were
-        # published, and reloading an unchanged pool is a no-op.
-        live = await reload_activity() if not dry_run and code != -1 else ""
+        # dry run or a refused sheet, which published nothing, nor after a sync
+        # that never started (-1). Every other exit reloads: rows that did
+        # write were published, and reloading an unchanged pool is a no-op.
+        reloads = not dry_run and code not in (-1, EXIT_REFUSED)
+        live = await reload_activity() if reloads else ""
 
     try:
         await interaction.followup.send(

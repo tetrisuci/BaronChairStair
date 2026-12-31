@@ -54,6 +54,7 @@ import {
   limitBodySize,
   MAX_BODY_BYTES,
   rateLimit,
+  rateLimitByPlayer,
   readJsonBody,
 } from "./limits";
 import { DAILY_TIERS, type DailyTier } from "../shared/daily";
@@ -231,16 +232,51 @@ app.use("/api/*", countSessions(lifecycle.activity));
 // Signing in talks to Discord on our behalf, and verifying a run blocks the
 // event loop for tens of milliseconds, so those two get tighter limits than
 // the reads.
-app.use("/api/session", rateLimit({ max: 10, windowMs: MINUTE }, callerKey));
-app.use("/api/daily/run", rateLimit({ max: 20, windowMs: MINUTE }, callerKey));
+//
+// Sign-in is counted by address, because nobody is anybody yet. Sixty, so that
+// a club of about forty can all open the game in one room in one minute, with
+// some left for a reload. A signed-in arrival is three calls to Discord, so an
+// address at the limit makes three a second.
+app.use("/api/session", rateLimit({ max: 60, windowMs: MINUTE }, callerKey));
+/*
+ * Hand-ins are counted by player, and by address for guests: see
+ * `rateLimitByPlayer`. A player's own numbers are far above anything a person
+ * does. Guests at one address share forty of each, one a minute for every
+ * guest in a room of forty.
+ *
+ * What a replay costs, measured on an M5 Max: a real solve is usually 0.1 ms,
+ * and the dearest found was 16. The worst log found is about 75 ms, and it takes
+ * 200 bytes: hold a direction down and let go of it at the last frame allowed.
+ *
+ * There is no tighter bound to put on one log. The cost is the frames, and the
+ * half hour `MAX_FRAMES` allows is the client's own: its clock runs while
+ * somebody thinks, so a real solve can end anywhere inside it, and refusing a
+ * long one would take a finished puzzle off whoever thought hardest. A total
+ * for the whole server is no better, because one stranger could spend it and
+ * nobody could hand anything in. So the bound is on how many.
+ */
+const GUESTS_PER_ADDRESS = { max: 40, windowMs: MINUTE };
+app.use("/api/daily/run", rateLimitByPlayer({ max: 20, windowMs: MINUTE }, GUESTS_PER_ADDRESS));
 // Practice runs the engine exactly as the daily does, so it is limited the
 // same way. It is the one engine route a player can hit without a ticket or
 // a once-a-day slot, so leaving it open would make it the cheapest way to
 // spend the server's CPU.
-app.use("/api/puzzles/:id/clear", rateLimit({ max: 20, windowMs: MINUTE }, callerKey));
+app.use("/api/puzzles/:id/clear", rateLimitByPlayer({ max: 20, windowMs: MINUTE }, GUESTS_PER_ADDRESS));
 // A rush is five minutes long, so nobody honest opens many of them a minute.
-app.use("/api/rush/start", rateLimit({ max: 6, windowMs: MINUTE }, callerKey));
-app.use("/api/rush/run", rateLimit({ max: 12, windowMs: MINUTE }, callerKey));
+app.use("/api/rush/start", rateLimitByPlayer({ max: 6, windowMs: MINUTE }, GUESTS_PER_ADDRESS));
+app.use("/api/rush/run", rateLimitByPlayer({ max: 12, windowMs: MINUTE }, GUESTS_PER_ADDRESS));
+// The backstop, across all three routes that replay: however many accounts one
+// address signs in with, it gets this many. Three a minute each for forty
+// people, and at the worst log there is, nine seconds of every sixty.
+const REPLAYS_PER_ADDRESS = { max: 120, windowMs: MINUTE };
+const replaysPerAddress = rateLimit(REPLAYS_PER_ADDRESS, callerKey);
+// Half of those at most to guests and to anybody with no session, counted over
+// the three routes together. Forty of each would be the whole hundred and
+// twenty, and one stranger could then shut out every player in the room.
+const replaysByGuests = rateLimitByPlayer(REPLAYS_PER_ADDRESS, { max: 60, windowMs: MINUTE });
+for (const path of ["/api/daily/run", "/api/puzzles/:id/clear", "/api/rush/run"]) {
+  app.use(path, replaysByGuests, replaysPerAddress);
+}
 // Tighter than the daily's twenty, because a submission replays a board the
 // caller chose rather than one of today's. Nobody writes five puzzles a
 // minute, so this only ever costs somebody who is not writing puzzles.
@@ -271,16 +307,26 @@ app.use("/api/review/submissions/*", rateLimit({ max: 30, windowMs: MINUTE }, ca
 // away from players getting 429 on sign-in and run submission.
 //
 // So the key is prefixed, making it a genuinely separate bucket, and the
-// blanket limiter below steps aside for this prefix rather than double-counting
+// blanket limiters below step aside for this prefix rather than double-counting
 // it.
 const publicKey = (c: Parameters<typeof callerKey>[0]) => `public:${callerKey(c)}`;
 app.use(`${PUBLIC_PREFIX}/*`, rateLimit({ max: 600, windowMs: MINUTE }, publicKey));
 
-const gameLimit = rateLimit({ max: 240, windowMs: MINUTE }, callerKey);
-app.use("/api/*", async (c, next) => {
-  if (c.req.path.startsWith(PUBLIC_PREFIX)) return next();
-  return gameLimit(c, next);
-});
+// Everything else, by the same rule as the hand-ins: a player has their own
+// budget, everybody at an address without one shares the second, and the third
+// is what an address may do in all. A full session with every board opened is
+// about 25 requests, so 600 and 1200 are a room of forty with room to spare,
+// where one budget of 240 for the address began refusing boards at 25 players.
+const gameLimits = [
+  rateLimitByPlayer({ max: 240, windowMs: MINUTE }, { max: 600, windowMs: MINUTE }),
+  rateLimit({ max: 1200, windowMs: MINUTE }, callerKey),
+];
+for (const limit of gameLimits) {
+  app.use("/api/*", async (c, next) => {
+    if (c.req.path.startsWith(PUBLIC_PREFIX)) return next();
+    return limit(c, next);
+  });
+}
 
 // After the limiters, so being refused still costs a caller its budget.
 app.use("/api/*", guestGate);
@@ -399,7 +445,7 @@ app.get("/api/daily", requireSession, (c) => {
     resetsAt,
     puzzles: DAILY_TIERS.map((tier) => ({
       tier,
-      puzzle: archive.prompt(puzzles[tier], enforcingGoals()),
+      puzzle: promptFor(session, puzzles[tier]),
       run: runs[tier] ?? null,
       // Gated per tier, not per day, and then per puzzle. Solving the easy one
       // must not hand over the hard one's answer — with one run a day that
@@ -730,6 +776,7 @@ app.get("/api/discoveries", requireSession, (c) => {
 app.get("/api/daily/leaderboard", requireSession, (c) => {
   const session = c.get("session");
   const day = archive.currentDay();
+  const tier = c.req.query("tier");
   // One board for the day, merged in SQL. Three per-tier boards each applied
   // their own limit before anything joined them, which quietly dropped marks
   // for anyone near the bottom of one tier and the top of another.
@@ -740,6 +787,11 @@ app.get("/api/daily/leaderboard", requireSession, (c) => {
     // player who spent their day on rush is not somebody who did nothing —
     // and a second round trip to say so would only be a second thing to fail.
     rush: store.rushLeaderboard(day, session.guildId, LEADERBOARD_SIZE),
+    // One tier's own rows, with its times, for the board beside that puzzle's
+    // result. The same rows its hand-in answers with, for a card reopened later.
+    ...(tier === undefined
+      ? {}
+      : { tierBoard: store.leaderboard(day, session.guildId, readTier(tier), LEADERBOARD_SIZE) }),
   });
 });
 
@@ -747,14 +799,16 @@ app.get("/api/daily/leaderboard", requireSession, (c) => {
 
 /**
  * A summary of today's sheet with no answer in it, for the bot to post in a
- * channel. Public: everything here is on the puzzle's own front page.
+ * channel. Public: everything here is on the puzzle's own front page, as a
+ * guest sees it. Nobody has signed in to ask this, so a player who wrote one of
+ * them is not named: see {@link unsigned}.
  */
 app.get("/api/today", (c) => {
   const { day, puzzles, resetsAt } = schedule.today();
   const describe = (puzzle: (typeof puzzles)[DailyTier]) => ({
     id: puzzle.id,
     title: puzzle.title,
-    author: puzzle.author,
+    author: unsigned(puzzle).author,
     difficulty: puzzle.difficulty,
     goal: puzzle.goal,
     set: puzzle.set,
@@ -969,6 +1023,31 @@ function withheld(session: Session, puzzleId: number): boolean {
   return puzzleId >= COMMUNITY_ID_BASE && isPracticeGuest(session);
 }
 
+/**
+ * Whether this reader may open a puzzle by its id.
+ *
+ * One of today's is the exception to {@link withheld}: a guest has already been
+ * dealt it, on the daily, so refusing it here only broke "Play again". It is
+ * the *name* that is kept from them, and {@link promptFor} keeps it.
+ *
+ * Not for the archive list or a rush. A rush is filtered once when it is dealt
+ * and again when it is scored, and a rule that changed at midnight between the
+ * two would score it against a different forty.
+ */
+function mayOpen(session: Session, puzzleId: number): boolean {
+  return !withheld(session, puzzleId) || schedule.tierOfDay(archive.currentDay(), puzzleId) !== null;
+}
+
+/** A puzzle as the open web may see it: a player who wrote one is not named. */
+function unsigned(puzzle: Puzzle): Puzzle {
+  return puzzle.id >= COMMUNITY_ID_BASE ? { ...puzzle, author: "a player" } : puzzle;
+}
+
+/** What this reader needs to play a puzzle, without an author they may not be told. */
+function promptFor(session: Session, puzzle: Puzzle) {
+  return archive.prompt(isPracticeGuest(session) ? unsigned(puzzle) : puzzle, enforcingGoals());
+}
+
 app.get("/api/archive", requireSession, (c) => {
   const today = archive.currentDay();
   const session = c.get("session");
@@ -1062,7 +1141,7 @@ app.get("/api/alternates", requireSession, (c) => {
 app.post("/api/puzzles/:id/clear", requireSession, async (c) => {
   const session = c.get("session");
   const puzzle = archive.get(Number.parseInt(c.req.param("id") ?? "", 10));
-  if (!puzzle || withheld(session, puzzle.id)) throw new HTTPException(404, { message: "No such puzzle" });
+  if (!puzzle || !mayOpen(session, puzzle.id)) throw new HTTPException(404, { message: "No such puzzle" });
   // `maySeeSolution`, not "is it one of today's": a player who has solved this
   // tier today replays it from the verdict card, and a line found that way is
   // one this route must file. The gate still refuses everybody else, and a
@@ -1170,7 +1249,7 @@ app.get("/api/puzzles/:id/history", requireSession, (c) => {
 app.get("/api/archive/:id", requireSession, (c) => {
   const puzzle = archive.get(Number.parseInt(c.req.param("id") ?? "", 10));
   const session = c.get("session");
-  if (!puzzle || withheld(session, puzzle.id)) {
+  if (!puzzle || !mayOpen(session, puzzle.id)) {
     throw new HTTPException(404, { message: "No such puzzle" });
   }
   // Both gates, the same pair the gallery route composes and for the same two
@@ -1187,7 +1266,7 @@ app.get("/api/archive/:id", requireSession, (c) => {
   const earned =
     maySeeSolution(session, puzzle.id) && store.hasCleared(session.player.id, puzzle.id);
   return c.json({
-    puzzle: archive.prompt(puzzle, enforcingGoals()),
+    puzzle: promptFor(session, puzzle),
     // `?? null` for the same reason as `earnedSolution`: an absent
     // `data/solutions.json` must read as "no solution", not as no field.
     solution: earned ? (puzzle.solution ?? null) : null,
@@ -1383,7 +1462,7 @@ app.post("/api/rush/start", requireSession, async (c) => {
     day,
     durationMs: RUSH_DURATION_MS,
     skips: RUSH_SKIPS,
-    puzzles: sequenceFor(ticket, session).map((puzzle) => archive.prompt(puzzle, enforcingGoals())),
+    puzzles: sequenceFor(ticket, session).map((puzzle) => promptFor(session, puzzle)),
   });
 });
 
@@ -1666,7 +1745,7 @@ console.log(
 // with this unset, every player shares one rate-limit bucket and starts
 // collecting 429s; the alternative default — trusting the header — is a bucket
 // per forged header, which is no limit at all and says nothing when abused.
-if (config.isProduction && !config.trustProxy) {
+if (config.isProduction && config.trustProxy === "none") {
   console.warn(
     "[limits] TRUST_PROXY is not set, so rate limits are keyed on the socket's peer " +
       "address. If cloudflared, nginx or Caddy is in front of this, every player counts " +

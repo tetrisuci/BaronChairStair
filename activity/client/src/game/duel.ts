@@ -11,12 +11,13 @@
  * to the board.
  */
 
-import type {
-  DuelCommand,
-  DuelEvent,
-  DuelProgress,
-  DuelSettings,
-  DuelView,
+import {
+  DUEL_FRAME_BYTES_MAX,
+  type DuelCommand,
+  type DuelEvent,
+  type DuelProgress,
+  type DuelSettings,
+  type DuelView,
 } from "@shared/duel";
 import type { PuzzlePrompt, SolutionStep } from "@shared/puzzle";
 import { SERVER_GOING_AWAY } from "@shared/runtime-status";
@@ -24,6 +25,7 @@ import type { Handling } from "@shared/tetris/handling";
 import type { GameKey, InputEvent } from "@shared/tetris/verify";
 import type { BoardView } from "../render/board";
 import { PuzzleRun, type RunSnapshot } from "./runner";
+import { SKIP_GUARD_MS } from "./rush";
 
 /** How often the opponent is told how far along we are. */
 const PROGRESS_EVERY_MS = 400;
@@ -112,6 +114,7 @@ export interface DuelCallbacks {
     nextRoundAt: number | null,
   ) => void;
   readonly onMatchOver: (winnerId: string | null, duel: DuelView) => void;
+  /** The rooms open now: on connecting, and again whenever they change. */
   readonly onLobbies: (open: readonly DuelView[]) => void;
   /** The server refused something — a full lobby, a bad rule. The socket stays open. */
   readonly onError: (message: string) => void;
@@ -128,6 +131,7 @@ export class DuelClient {
   private lastProgressAt = 0;
   /** Set once a claim is away, so a restart cannot send it twice. */
   private claimed = false;
+  private lastSkipAt = 0;
   /**
    * Which puzzle of the match the run in front of us is: the round number, or
    * the place in the stack. Taken from the frame that dealt it and handed back
@@ -137,6 +141,8 @@ export class DuelClient {
   private position = 0;
 
   playerId = "";
+  /** False only once the server has said this sign-in belongs to no server. */
+  inServer = true;
 
   constructor(
     private readonly url: string,
@@ -198,8 +204,16 @@ export class DuelClient {
     this.send({ type: "leave" });
   }
 
-  /** Rush only: give up on this puzzle and take the next. Bounded server-side. */
+  /**
+   * Rush only: give up on this puzzle and take the next. Bounded server-side.
+   *
+   * Two things are not a skip, as in a rush played alone: the second half of a
+   * double tap, which would spend the other one on a puzzle nobody had seen,
+   * and a press while a solve is with the referee.
+   */
   skip(): void {
+    if (this.claimed || Date.now() - this.lastSkipAt < SKIP_GUARD_MS) return;
+    this.lastSkipAt = Date.now();
     this.send({ type: "skip" });
   }
 
@@ -239,6 +253,10 @@ export class DuelClient {
     switch (event.type) {
       case "welcome":
         this.playerId = event.playerId;
+        this.inServer = event.inServer !== false;
+        this.callbacks.onLobbies(event.open);
+        return;
+      case "lobbies":
         this.callbacks.onLobbies(event.open);
         return;
       case "duel":
@@ -288,19 +306,36 @@ export class DuelClient {
     }
   }
 
-  private startRound(puzzle: PuzzlePrompt, position: number): void {
+  /** `resets` and `startedAt` are for a puzzle dealt again, which keeps its tally and its clock. */
+  private startRound(
+    puzzle: PuzzlePrompt,
+    position: number,
+    resets = 0,
+    startedAt = Date.now(),
+  ): void {
     this.disposeRun();
     this.claimed = false;
     this.position = position;
-    this.run = new PuzzleRun(puzzle, this.handling, {
-      onFrame: (view, snapshot) => {
-        this.callbacks.onFrame(view, snapshot);
-        this.reportProgress(snapshot);
+    const run = new PuzzleRun(
+      puzzle,
+      this.handling,
+      {
+        onFrame: (view, snapshot) => {
+          // A run that solves inside its own frame draws once more after
+          // `onFinish` returns. If that dealt the puzzle again, the late frame
+          // is the old solved board, and it would cover the new one.
+          if (this.run !== run) return;
+          this.callbacks.onFrame(view, snapshot);
+          this.reportProgress(snapshot);
+        },
+        onLock: () => undefined,
+        onFinish: (snapshot, events) => this.settle(puzzle, snapshot, events),
       },
-      onLock: () => undefined,
-      onFinish: (snapshot, events) => this.settle(snapshot, events),
-    });
-    this.run.renderOnce();
+      resets,
+      startedAt,
+    );
+    this.run = run;
+    run.renderOnce();
   }
 
   /**
@@ -310,14 +345,32 @@ export class DuelClient {
    * Restarting costs the seconds it costs, which is the same price the
    * opponent pays for their own mistakes.
    */
-  private settle(snapshot: RunSnapshot, events: readonly InputEvent[]): void {
+  private settle(
+    puzzle: PuzzlePrompt,
+    snapshot: RunSnapshot,
+    events: readonly InputEvent[],
+  ): void {
     if (snapshot.phase !== "solved") {
       this.run?.restart();
       return;
     }
     if (this.claimed) return;
+    const claim: DuelCommand = { type: "claim", position: this.position, events };
+    // The server closes the socket on a frame this long, and a closed socket is
+    // a forfeit. Losing the attempt is the smaller loss, so that is the one taken.
+    // A new run rather than a restart: a solved run refuses to restart.
+    if (JSON.stringify(claim).length > DUEL_FRAME_BYTES_MAX) {
+      this.callbacks.onError("That attempt was too long to check. Try the puzzle again.");
+      this.startRound(
+        puzzle,
+        this.position,
+        snapshot.resets + 1,
+        Date.now() - snapshot.elapsedMs,
+      );
+      return;
+    }
     this.claimed = true;
-    this.send({ type: "claim", position: this.position, events });
+    this.send(claim);
   }
 
   /** Throttled: the opponent needs a bar, not every frame. */

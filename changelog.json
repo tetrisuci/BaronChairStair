@@ -2,6 +2,21 @@
   "$comment": "The project's version and its player-facing release notes. Newest first; order in this list IS the version order. Read by client/changelog.py for /puzzle changelog, requested privately. Adding a release means putting it at the top. Keep `changes` to things a player can see.",
   "releases": [
     {
+      "version": "beta 0.27",
+      "changes": [
+        "**Solves are no longer lost.** If you are offline, the server is busy or your sign-in runs out, the result card says the solve is not saved yet, and it is sent again by itself or when you press **Send again**.",
+        "**Playing on a phone works properly.** The whole board, the goal and your next pieces stay on screen while you play, the board shows under a finished puzzle's result, Rush and rush 1v1 have a **Skip** button, and you can test a puzzle you are building by touch.",
+        "**A page left open overnight moves on to the new day**, and tells you when you need to sign in again. The browser's Back button no longer leaves the board frozen.",
+        "**Rush is handed in on time even if you switch tabs**, and is always scored with the handling you played it with.",
+        "**1v1:** being ahead when the rounds run out now wins the match, the list of open rooms updates while you wait, and a solve after a lot of key presses no longer drops you.",
+        "**Sliding a T into place no longer fails a correct answer.** This could happen on \"overhead\", \"nah sli'd win\" and \"cuts 201\".",
+        "**The result card's Leaderboard button shows that puzzle's own board**, and Solutions appears as soon as you solve a puzzle.",
+        "**The sign-in page now says what is public:** your Discord name and results are on the leaderboards and, after each day ends, on db.tetrisatuci.org. You can hide yourself there in Settings.",
+        "**A whole club can play from the same Wi-Fi** without being told to slow down.",
+        "**/highlights always answers.** A damaged replay gets an error instead of \"thinking…\" for ever, and a very long result comes as a file. **/archive sync** stops, and says what to fix, if the club's spreadsheet looks wrong."
+      ]
+    },
+    {
       "version": "beta 0.26",
       "changes": [
         "**You can now play in a web browser, at puzzle.tetrisatuci.org.** Sign in with Discord there and it is the same you: the same daily puzzles, streak and results as in the activity. Your results go to the server you last played from.",

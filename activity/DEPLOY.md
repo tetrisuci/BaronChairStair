@@ -28,7 +28,8 @@ On a box moved to the release layout — pm2 runs the game from
 | *The upgrade*: pull, install, `tsc`, `bun test`, build, restart | `prepare <ref>` does the checks and both builds in a new `releases/<sha>/` while the old release serves. `switch game <ref>` is the restart, done as *The handover* below: the old slot finishes connected matches, for up to `drainLimitMinutes` (20); a dropped connection ends its match as no contest |
 | *Restarts and handovers* | True of every slot. The tool sends only SIGHUP, to drain, and pm2's stop; each slot gets its own `STATUS_FILE` and `BUILD_ID`, and a 15-second `kill_timeout` |
 | *Verification* | Unchanged, run from the release's `activity/`: its `.env` is `shared/activity.env`, whose `DATABASE_PATH` names `<home>/shared/daily.sqlite`. `bun run deploy status` adds what each slot reports |
-| *Rolling back* | `rollback game`: code only, no rebuild, by the same handover. Data goes back only from `shared/backups/` |
+| *Rolling back* | `rollback game`: code only, no rebuild, by the same handover. Data goes back only from `shared/backups/`, by [*Restoring a database from a backup*](tools/deploy/README.md#restoring-a-database-from-a-backup) |
+| "Restart" after editing `activity/.env` | Edit `shared/activity.env`, then `bun run deploy switch game <the sha it runs> --force`: a restart by the same handover, which drops no duel. `bun run deploy status` prints the sha. Without `--force` the tool answers that the slot already serves that release and restarts nothing, so the old settings stay in force |
 
 The ordering rule still holds: `switch game` is the start of the new code, so confirm
 the backfill (verification step 2) before `bun run puzzles` or any accepting. A deploy
@@ -219,12 +220,33 @@ this in `activity/.env`:**
 TRUST_PROXY=true
 ```
 
-It decides whether the rate limiter believes `Cf-Connecting-Ip` and
-`X-Forwarded-For`. Those headers are how one player is told from another behind
-a proxy, but they are written by whoever is talking to us, so trusting them
-where nothing rewrites them lets a caller mint a fresh bucket per request and
-have no limit at all — including on `/api/submissions`, which replays a board
-through the engine.
+It decides whether the rate limiter believes `X-Forwarded-For`, and counts a
+request against that header's **last** entry, the one our own proxy wrote. The
+header is how one address is told from another behind a proxy, but it is written
+by whoever is talking to us, so trusting it where nothing rewrites it lets a
+caller mint a fresh bucket per request and have no limit at all — including on
+`/api/submissions`, which replays a board through the engine.
+
+So the proxy has to write it. Caddy, cloudflared and Cloudflare do so by
+themselves. nginx needs this beside the game's `proxy_pass`; the more common
+`$proxy_add_x_forwarded_for` is right too, because only the last entry is read:
+
+```nginx
+proxy_set_header X-Forwarded-For $remote_addr;
+```
+
+`true` does **not** read `Cf-Connecting-Ip`. It did until this release, and nginx
+and Caddy pass on whatever a client puts in that header, so anybody could name
+their own bucket. `TRUST_PROXY=cloudflare` reads it, and is right only where
+nothing but Cloudflare can reach the proxy: the case it is for is nginx or Caddy
+behind an orange-cloud record, where the last `X-Forwarded-For` entry is
+Cloudflare's own address. A tunnel works with `true`.
+
+**What an upgrade needs here.** Behind nginx or Caddy with a DNS-only record, or
+behind a tunnel, nothing: a box with `TRUST_PROXY=true` keeps it. Where nginx or
+Caddy is behind an orange-cloud record, change it to `TRUST_PROXY=cloudflare` in
+the same deploy, or everybody arriving through one Cloudflare address shares one
+allowance.
 
 So it is off unless you say otherwise, and the failure that causes is the loud
 one: every player counts as one caller, they share one bucket, and somebody
@@ -236,8 +258,25 @@ production:
 address. ...
 ```
 
-If you see that line and there *is* a proxy in front, set it and restart. If
+If you see that line and there *is* a proxy in front, set it and restart (on a
+migrated box, `switch game <the sha it runs> --force`, above). If
 there is no proxy, the warning is the correct state and you can ignore it.
+
+What is counted, per minute. A signed-in player is counted wherever they are;
+everybody at one address who is not signed in, guests included, shares one count.
+
+| | Each player | Everybody else at an address | The address in all |
+|---|---|---|---|
+| Sign-in | — | — | 60 |
+| Daily hand-in | 20 | 40, and 60 across all three hand-ins | 120 across all three hand-ins |
+| Practice hand-in | 20 | 40, within the same 60 | |
+| Rush hand-in | 12 | 40, within the same 60 | |
+| Rush start | 6 | 40 | — |
+| Everything, those included | 240 | 600 | 1200 |
+
+They fit about forty people playing from one Wi-Fi address, and half of an
+address's hand-ins are always left to its signed-in players. `/api/public`,
+submissions and the review routes have limits of their own, by address.
 
 ### Turning browser play on
 
@@ -253,7 +292,9 @@ one gives a player.
    old value; putting it back is the way to undo this.
 3. Set `WEB_SIGN_IN_REDIRECT=https://<this host>/`, the same string. For guests, set
    `ALLOW_GUEST_PLAY=true`.
-4. Restart the game. A redirect with a path or no trailing slash stops it at start-up,
+4. Restart the game: on a box migrated to releases,
+   `bun run deploy switch game <the sha it runs> --force`, because without `--force`
+   nothing restarts. A redirect with a path or no trailing slash stops it at start-up,
    naming the setting.
 
 ```sh
@@ -289,7 +330,9 @@ every player and destroy every rush in progress — a rush ticket being the only
 record that a rush is open. Rotating `REVIEW_SECRET` kills every review link and
 nobody else notices.
 
-Restart again after editing `.env`.
+Restart again after editing `.env`. On a box migrated to releases the file is
+`shared/activity.env`, and the restart is
+`bun run deploy switch game <the sha it runs> --force`.
 
 ---
 
@@ -362,7 +405,7 @@ Run on the file all the same, because the repeat is not the only reason:
 is the only place this repository sets it, and without it the server runs as a
 development copy: a missing `SESSION_SECRET` or `DISCORD_CLIENT_SECRET` no longer stops
 it at start-up (a throwaway session secret signs everybody out at each restart), and an
-unset `TRUST_PROXY` counts as `true`. The shape, with bun's absolute path from
+unset `TRUST_PROXY` believes both address headers, so a caller can pick its own bucket. The shape, with bun's absolute path from
 `command -v bun`:
 
 ```js
@@ -561,8 +604,8 @@ bundle again.
   server too when its code changed.
 
 `GET /api/health` answers `{"ok":true,"buildId":"…","state":"serving"}` without touching
-the database. It counts against the game's rate limit of 240 requests a minute, like
-`/api/config`, so do not poll it fast.
+the database. It counts against the 600 requests a minute an address may make without
+signing in, like `/api/config`, so do not poll it fast.
 
 ---
 
@@ -791,7 +834,28 @@ then a restart.
 ## Rolling back
 
 *On a box migrated to releases, `bun run deploy rollback game` (above). What follows is
-the path for a box not yet migrated, and the fallback.*
+the path for a box not yet migrated, and the fallback. Read the note on guests either
+way.*
+
+**Going back to before `beta 0.26` while guests are playing gives them a player's
+rights.** That release brought guest play, and the rules on what a guest may do came
+with it. A guest's session is signed like anybody's and is good for 24 hours
+(`SESSION_TTL_HOURS`), and older code accepts it as an ordinary player called `guest`:
+it files results under that one shared name, and shows the holder the leaderboards,
+with players' Discord ids and the names of players who chose to be hidden. The older
+code signs no new guests in, so this ends when the last of those sessions does. It
+applies only if `ALLOW_GUEST_PLAY` was on within that time, and only to a release whose
+`../changelog.json` has no `beta 0.26`; `rollback game` goes to the release `state.json`
+records as the previous one, so look at that one first. Then either:
+
+- take `ALLOW_GUEST_PLAY` out, restart, and roll back once `SESSION_TTL_HOURS` have
+  passed; or
+- if it cannot wait, ask the owner about changing `SESSION_SECRET` in the same restart.
+  That ends the guests' sessions, and also signs every player out and loses every rush
+  in progress, so it is the owner's decision.
+
+Results already filed as `guest` stay on the all-server boards after rolling forward
+again. Report them rather than deleting them.
 
 The new tables are additive and the old code ignores them, so a rollback is
 ordinary:
@@ -825,6 +889,12 @@ returns to its previous size and the rotation returns to deriving from that
 pool. That is consistent with the days already pinned, so nothing breaks.
 Accept nothing until you are confident in the upgrade, and rollback stays free.
 
+None of this moves data back. Putting a backup in place of the database is a separate
+decision with steps of its own, and copying one over `daily.sqlite` is not enough: a
+`-wal` left beside it corrupts the copy. Follow
+[*Restoring a database from a backup*](tools/deploy/README.md#restoring-a-database-from-a-backup),
+on a box not migrated too.
+
 ---
 
 ## Things that look wrong and are not
@@ -854,6 +924,11 @@ Accept nothing until you are confident in the upgrade, and rollback stays free.
 
 ## Things that are wrong
 
+- **`[puzzle] the published puzzles leave no easy puzzle, and a day needs one of each`**
+  at start-up. The published rows have lost their ratings, usually to a sync from
+  before the sync checked the sheet's headings. The game runs, on the metadata in
+  `data/puzzles.json`, and refuses `/archive sync`'s reload until the rows are right.
+  Report it: the fix is to put the sheet's *Puzzles* tab right and sync again.
 - **The game's process is running but nothing listens on 3001**, and its log's last
   `[lifecycle]` line says `draining`. It was sent SIGHUP: its terminal closed (`tmux`,
   `nohup`), or somebody sent it. If it is the service's own process, restart it

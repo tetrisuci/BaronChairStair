@@ -159,7 +159,7 @@ export interface TestPanel {
 }
 
 function headline(snapshot: RunSnapshot, lines: readonly GoalLine[]): string {
-  if (snapshot.phase === "ready") return "Press a key to start.";
+  if (snapshot.phase === "ready") return "Tap the board or press a key to start.";
   if (snapshot.phase === "playing") return "Playing.";
   if (lines.length === 0) {
     // No goal to judge it by, so the only true thing to say is what happened.
@@ -196,7 +196,9 @@ export function createTestPanel(callbacks: TestPanelCallbacks): TestPanel {
 
   const blurb = el("p", {
     class: "rush__blurb",
-    text: "Play the draft yourself. Nothing is filed and nothing is scored.",
+    text:
+      "Play the draft yourself, with the keys or on the board: tap to turn, drag to place, " +
+      "flick down to drop, press and hold to hold. Nothing is filed and nothing is scored.",
   });
   const idle = el("div", { class: "btnrow" }, start);
   // Polite and on the status line rather than on the board: the board is a

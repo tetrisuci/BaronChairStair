@@ -126,14 +126,36 @@ MAX_CHUNK = 1850
 TOP_X_MAX = 10
 TOP_X_DEFAULT = 3
 
+# How many code blocks one /highlights may post before the rest goes into a
+# file. Two players at the default take two; ten bursts each take about five.
+MAX_BLOCKS = 6
+
+# The biggest replay the bot will download. Every key press is about 150 bytes
+# of JSON, so a first-to-seven that goes the distance is around 5 MB and one of
+# long rounds between fast players about 12. Discord's own limit without Nitro
+# or boosts is 10 MB.
+MAX_REPLAY_MB = 16
+
+# Replays being read at once. Each holds a core and one of the default
+# executor's threads — which /activity graph and every DNS lookup share — so
+# without a limit a handful of slow files stops the whole bot. One, because a
+# file made for it can still take the bridge and the bot to about 1.5 GB
+# between them, and two of those are more than the box has free beside the
+# game. A replay past the limit is turned away rather than queued: a parse is
+# about a second, and a queue is somewhere to pile up files.
+MAX_PARSES = 1
+PARSE_SLOTS = asyncio.Semaphore(MAX_PARSES)
+
 # Presence tracker (/activity) — see client/presence_tracker.py.
 PRESENCE_SAMPLE_MINUTES = presence_tracker.SAMPLE_MINUTES
 PRESENCE_DAYS_DEFAULT   = presence_tracker.GRAPH_DAYS_DEFAULT
 PRESENCE_DAYS_MAX       = presence_tracker.GRAPH_DAYS_MAX
 
-# Text the bot repeats but did not write — a server's name, above all — could
-# contain <@id> or @everyone, and a reply that carries it must never ping
-# anyone. The daily recap is the one deliberate exception; see RECAP_MENTIONS.
+# Text the bot repeats but did not write — a server's name, a player's name in
+# an uploaded replay — could contain <@id> or @everyone, and a reply that
+# carries it must never ping anyone. This is the bot's own default (see "Bot
+# setup"), so a send that says nothing about mentions pings nobody. The daily
+# recap is the one deliberate exception; see RECAP_MENTIONS.
 NO_MENTIONS = discord.AllowedMentions.none()
 
 
@@ -218,26 +240,40 @@ async def _parse_and_respond(
         await send(content=f"top_x must be between 1 and {TOP_X_MAX}.")
         return
 
-    # Download the replay file bytes
-    replay_bytes = await attachment.read()
-    try:
-        replay_json = replay_bytes.decode("utf-8")
-    except UnicodeDecodeError:
-        await send(content="Could not read the replay file — is it a valid `.ttrm`?")
+    # Discord says how big the file is, so a huge one is refused unread.
+    if attachment.size > MAX_REPLAY_MB * 1024 * 1024:
+        await send(content=f"That replay is too big — the limit is {MAX_REPLAY_MB} MB.")
         return
 
-    # Run the blocking parse in a thread so the event loop stays free
-    loop = asyncio.get_running_loop()
-    try:
-        highlights = await loop.run_in_executor(
-            None, _capture_highlights, replay_json, top_x
-        )
-    except TetoError as e:
-        await send(content=f"Replay parse error: {e}")
+    if PARSE_SLOTS.locked():
+        await send(content="I'm already reading another replay — try again in a few seconds.")
         return
-    except Exception as e:
-        await send(content=f"Unexpected error: {e}")
-        return
+
+    # Taken before the download, so the files in memory are bounded too. Nothing
+    # awaits between the check above and here, so this never waits.
+    async with PARSE_SLOTS:
+        # Download the replay file bytes
+        replay_bytes = await attachment.read()
+        try:
+            replay_json = replay_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            await send(content="Could not read the replay file — is it a valid `.ttrm`?")
+            return
+
+        # Run the blocking parse in a thread so the event loop stays free. It
+        # ends by itself: TetoClient kills a bridge that takes too long.
+        loop = asyncio.get_running_loop()
+        try:
+            highlights = await loop.run_in_executor(
+                None, _capture_highlights, replay_json, top_x
+            )
+        # Cut to a message's length: an error can quote the file it is about.
+        except TetoError as e:
+            await send(content=f"Replay parse error: {e}"[:MAX_CHUNK])
+            return
+        except Exception as e:
+            await send(content=f"Unexpected error: {e}"[:MAX_CHUNK])
+            return
 
     if not highlights:
         await send(content="No attack bursts found in this replay.")
@@ -247,8 +283,15 @@ async def _parse_and_respond(
     chunks = _split_into_code_blocks(highlights)
     header = f"**Top {top_x} attack burst{'s' if top_x != 1 else ''}** from `{attachment.filename}`"
     await send(content=header)
-    for chunk in chunks:
+    for chunk in chunks[:MAX_BLOCKS]:
         await send(content=chunk)
+    # However many players and bursts the file claims, the channel gets a fixed
+    # number of messages and loses nothing: the whole text is in the last one.
+    if len(chunks) > MAX_BLOCKS:
+        await send(
+            content="There is more than fits here, so the full list is attached.",
+            file=discord.File(io.BytesIO(highlights.encode("utf-8")),
+                              filename="highlights.txt"))
 
 
 # ── Bot setup ─────────────────────────────────────────────────────────────────
@@ -267,7 +310,10 @@ intents.presences = True  # online/idle/dnd status per member
 # (client/tracked_tree.py).
 LIFECYCLE = lifecycle.Lifecycle()
 
+# allowed_mentions here is the default for every send, reply and interaction
+# answer; without it Discord pings whatever the text happens to mention.
 bot = commands.Bot(command_prefix="!", intents=intents,
+                   allowed_mentions=NO_MENTIONS,
                    tree_cls=tracked_tree.tree_class(LIFECYCLE))
 tracked_tree.track(bot, LIFECYCLE)
 

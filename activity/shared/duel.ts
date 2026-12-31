@@ -69,6 +69,20 @@ export const DUEL_CLAIM_GRACE_MS = 1_000;
  */
 export const DUEL_INTERMISSION_MS = 6_000;
 
+/**
+ * The largest frame a duel socket takes, in bytes. Anything over it closes the
+ * socket before the referee can read it, and mid-match that is a forfeit.
+ *
+ * Sized for a claim, the one frame that grows with play: every press adds about
+ * 150 bytes to the log, and a puzzle has no gravity, so nudging a piece while
+ * thinking counts. The same 512 KB the HTTP routes accept for the same logs
+ * (`MAX_BODY_BYTES` in `server/limits.ts`): some 3,000 presses in one attempt.
+ *
+ * Shared so the client can see that a log will not fit and give up the attempt,
+ * rather than send it and give up the match.
+ */
+export const DUEL_FRAME_BYTES_MAX = 512 * 1024;
+
 /** Both players must be present before a match starts. */
 export const DUEL_PLAYERS = 2;
 
@@ -228,7 +242,26 @@ export type DuelCommand =
 // ── Server to client ─────────────────────────────────────────────────────────
 
 export type DuelEvent =
-  | { readonly type: "welcome"; readonly playerId: string; readonly open: readonly DuelView[] }
+  | {
+      readonly type: "welcome";
+      readonly playerId: string;
+      readonly open: readonly DuelView[];
+      /**
+       * Whether this session belongs to a server, whose rooms `open` lists.
+       *
+       * Only the referee can say: a browser's sign-in is not told which server
+       * it was given, or that it was given none. Absent from a server older than
+       * the field, which is not the same as `false`.
+       */
+      readonly inServer?: boolean;
+    }
+  /**
+   * The rooms open to this player now, in place of whatever they were shown.
+   *
+   * Sent to everybody who could still join one whenever that list changes, and
+   * to a player as they leave a room or a finished match.
+   */
+  | { readonly type: "lobbies"; readonly open: readonly DuelView[] }
   | { readonly type: "duel"; readonly duel: DuelView }
   | {
       readonly type: "round";

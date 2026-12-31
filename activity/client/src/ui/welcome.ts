@@ -16,6 +16,14 @@ export interface WelcomeOptions {
   readonly problem: string | null;
 }
 
+/**
+ * Said before the button is pressed, because it cannot be taken back after:
+ * hiding reaches the site, never a copy somebody already saved.
+ */
+const WHAT_SIGNING_IN_SHOWS =
+  "Signing in shows your Discord name and results on the leaderboards and, after each day ends, " +
+  "on db.tetrisatuci.org. You can hide yourself there in Settings.";
+
 export function showWelcome(root: HTMLElement, options: WelcomeOptions): void {
   const { onSignIn, onGuest, problem } = options;
   const buttons = [
@@ -43,6 +51,7 @@ export function showWelcome(root: HTMLElement, options: WelcomeOptions): void {
         "Puzzle",
         { class: "welcome__card" },
         el("p", { class: "welcome__text", text: explain }),
+        onSignIn ? el("p", { class: "note", text: WHAT_SIGNING_IN_SHOWS }) : null,
         problem ? el("p", { class: "welcome__problem", text: problem, attrs: { role: "alert" } }) : null,
         buttons.length > 0 ? el("div", { class: "btnrow" }, ...buttons) : null,
         el("a", {
@@ -58,6 +67,28 @@ export function showWelcome(root: HTMLElement, options: WelcomeOptions): void {
 /** Says the page is busy between a press and the game, which is a round trip. */
 export function showWelcomeBusy(root: HTMLElement): void {
   for (const button of root.querySelectorAll<HTMLButtonElement>(".welcome button")) button.disabled = true;
+}
+
+/**
+ * Over the boards, for somebody signed in whose results reach no club's.
+ *
+ * Both steps, because opening the activity in Discord is not enough: the
+ * server goes by where a result was last filed from, and asks only at sign-in.
+ */
+export function noServerPanel(): HTMLElement {
+  const element = panel(
+    "Not playing for a club yet",
+    {},
+    el("p", {
+      class: "note",
+      text:
+        "Your results are saved, but they do not count for a Discord server yet, and 1v1 shows you no " +
+        "server's rooms. Open the activity in your club's server and finish one of the day's puzzles or a rush there, then sign out and in again here.",
+    }),
+  );
+  // The column's panels share out its height, which is for lists that grow.
+  element.style.flex = "none";
+  return element;
 }
 
 /** The home screen's side column for a guest, where the boards would be. */

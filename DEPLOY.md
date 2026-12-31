@@ -82,7 +82,7 @@ not through *Restarting* below. Its README has the detail; what it means for the
 |---|---|
 | The `git diff` above, deciding whether the bot restarts | `switch bot <ref>` decides: it restarts the bot only if a `botFiles` file changed (by default `client/**`, `server/**`, `package.json`, `bun.lock`, `changelog.json`), and otherwise records the release and leaves the bot running once its actual build is ready steadily and its bot files match the target |
 | *Restarting*: `py_compile`, a quiet moment, the old one stopped before the new, `kill_timeout` | `prepare` compiles and tests the bot with the venv in `deploy.json`. The switch waits for quiet from the bot's status file (`--now` skips the wait), deletes the old bot and confirms its pid is gone before starting the new one, and waits for `ready` on the new build from the live, online pm2 pid, then the same ready pid 5 seconds later. A same-release rerun repeats readiness and pid checks before success. The ecosystem gives it a 30-second `kill_timeout` |
-| *Rolling the bot back* | `rollback bot [--now]`, to the release `state.json` recorded. Every release the tool prepared carries `beta 0.17`, so that check matters only for going back past the migration, to the old checkout |
+| *Rolling the bot back* | `rollback bot [--now]`, to the release `state.json` recorded. `--now` for a bot that did not come up, as the failed switch prints: one that is not ready is never quiet. Every release the tool prepared carries `beta 0.17`, so that check matters only for going back past the migration, to the old checkout |
 | The root `.env` | `shared/bot.env`, linked into each release. It must not set `DATABASE_PATH`, `BUILD_ID`, `STATUS_FILE`, `STATS_DB`, `PATH` or `PUZZLE_ACTIVITY_DIR`: the deploy sets them, and the bot loads `.env` over them. `prepare` and `switch bot` refuse a file that does |
 | `stats.db` at the repository root | `shared/stats.db`, which the deploy names in `STATS_DB` |
 
@@ -239,10 +239,11 @@ that and abuse:
 
 - Fifteen reports per player per hour, sixty per server per hour. Both live in memory, so
   **both reset when the bot restarts**.
-- Reporter text is defanged in `client/report_text.py`: `@mentions` and all four of
-  GitHub's issue-autolink forms (`#26`, `GH-26`, `owner/repo#26`, and the organisation
-  form) are neutralised with an empty HTML comment, so a report cannot ping a team or
-  post a backlink into an unrelated repository.
+- Reporter text is defanged in `client/report_text.py`: `@mentions`, issue references
+  (`#26`, `GH-26`, `owner/repo#26`) and links to github.com are neutralised with an
+  empty HTML comment, and HTML entities (`&commat;`) are escaped, so a report cannot
+  ping a team or post a backlink into an unrelated repository. A github.com link in a
+  report therefore reads as typed but is not clickable.
 - Control characters become spaces — every one in a title, and all but line breaks in
   the report itself, so steps to reproduce keep their lines. That is C0 and DEL only:
   zero-width and direction-override characters pass through untouched.
@@ -261,7 +262,7 @@ that and abuse:
 That layer has tests, and they need no install:
 
 ```sh
-python3 -m unittest discover -s client     # 293 run, 0 fail; a bare python3 without discord.py skips 18
+python3 -m unittest discover -s client     # 345 run, 0 fail; a bare python3 without discord.py skips 27
 ```
 
 ### Restarting, and making a new command appear
@@ -488,7 +489,8 @@ and four of them fail silently:
 - **`TRUST_PROXY=true` must be set in `activity/.env` if anything fronts the server**
   (cloudflared, nginx, Caddy). Without it every player shares one rate-limit bucket and
   starts collecting 429s. This is the loud one: in production the server warns at
-  start-up (`[limits] TRUST_PROXY is not set …`). Only the exact lowercase `true` counts.
+  start-up (`[limits] TRUST_PROXY is not set …`). Only the exact lowercase `true` counts, or
+  `cloudflare` in the one case the activity's guide gives.
 - **`DATABASE_PATH` must be absolute, or unset.** A relative value resolves against the
   working directory, and if that is not `activity/` the server creates a brand-new empty
   database rather than refusing — it boots, and every leaderboard is gone.

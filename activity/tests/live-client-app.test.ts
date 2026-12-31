@@ -25,8 +25,10 @@
 
 import { describe, expect, test } from "bun:test";
 import type { HandInOptions } from "../client/src/api";
+import type { SettingsStore } from "../client/src/settings";
 import { DEFAULT_DUEL_SETTINGS, type DuelEvent, type DuelView } from "../shared/duel";
 import { RUSH_DURATION_MS } from "../shared/rush";
+import { createDuelPanel } from "../client/src/ui/duel";
 import { RUSH_GRACE_MS, RUSH_HAND_IN_MARGIN_MS } from "../client/src/game/rush";
 import {
   boot,
@@ -41,6 +43,7 @@ import {
   panelCaptions,
   PLAYER,
   posts,
+  PROMPTS,
   proxyDown,
   reply,
   RUSH_TICKET,
@@ -194,6 +197,72 @@ describe("the rush hand-in", () => {
   });
 });
 
+describe("a rush's own handling", () => {
+  test("is what it is handed in under, whatever it was changed to on the way", async () => {
+    const booted = await boot((request) => (request.path === "/api/rush/run" ? reply(200, rushFiled()) : reply(404, {})));
+    const inner = await startRush(booted);
+    const playedUnder = inner.rush!.handling;
+    const { settings } = booted.app as unknown as { settings: SettingsStore };
+    settings.update({ handling: { ...playedUnder, das: playedUnder.das + 60 } });
+    inner.restartForNewHandling();
+    expect(booted.toasts.at(-1)).toBe("Handling changed — it applies from your next rush");
+
+    inner.rush!.giveUp();
+    await settle();
+    expect(posts(booted.sent, "/api/rush/run")[0]?.body?.handling).toEqual({ ...playedUnder });
+  });
+});
+
+describe("skipping without a keyboard", () => {
+  const skipButton = (root: HTMLElement) =>
+    [...root.querySelectorAll("button")].find((each) => each.textContent === "Skip") as HTMLButtonElement;
+
+  test("the panel's button skips, and is shut once the skips are spent", async () => {
+    const booted = await boot((request) =>
+      request.path === "/api/rush/start"
+        ? reply(200, { ticket: RUSH_TICKET, ranked: true, day: 412, durationMs: RUSH_DURATION_MS, skips: 1, puzzles: PROMPTS.slice(0, 3) })
+        : reply(404, {}),
+    );
+    const inner = await startRush(booted);
+    expect(skipButton(booted.root).disabled).toBe(false);
+    skipButton(booted.root).click();
+    expect(inner.rush!.snapshot()).toMatchObject({ position: 2, skipsLeft: 0 });
+    expect(skipButton(booted.root).disabled).toBe(true);
+  });
+
+  test("and the intro names it", async () => {
+    const booted = await boot();
+    internals(booted.app).enterRush();
+    await settle();
+    expect(booted.root.querySelector(".rush__blurb")?.textContent).toContain("press Skip");
+  });
+});
+
+describe("what a rush that was not filed says", () => {
+  test("a practice run was only practice", async () => {
+    const booted = await boot((request) =>
+      request.path === "/api/rush/run" ? reply(200, { ...rushFiled(false), ranked: false }) : reply(404, {}),
+    );
+    const inner = internals(booted.app);
+    inner.enterRush();
+    await settle();
+    await inner.beginRush(true);
+    inner.rush!.giveUp();
+    await settle();
+    expect(rushNote(booted.root)).toBe("Practice run — nothing was filed.");
+  });
+
+  test("a run the server refused gives the reason, not the day's first run", async () => {
+    const booted = await boot((request) =>
+      request.path === "/api/rush/run" ? reply(408, { error: "That rush ran out of time" }) : reply(404, {}),
+    );
+    const inner = await startRush(booted);
+    inner.rush!.giveUp();
+    await settle();
+    expect(rushNote(booted.root)).toBe("Could not file it. That rush ran out of time");
+  });
+});
+
 // ── The duel ─────────────────────────────────────────────────────────────────
 
 describe("a duel the server closes", () => {
@@ -261,6 +330,28 @@ const NOTICE = {
 const RIVAL = { id: "player-2", username: "Rival", avatarUrl: null };
 
 /** A two-seat duel as the server describes it; the match is over unless told otherwise. */
+describe("a rush duel without a keyboard", () => {
+  const skipIn = (panel: ReturnType<typeof createDuelPanel>) => panel.element.querySelector("button")!;
+
+  test("has a Skip button, which goes when the skips do", () => {
+    let pressed = 0;
+    const panel = createDuelPanel(() => (pressed += 1));
+    panel.setSkips(1);
+    panel.update(duelView({ settings: { ...DEFAULT_DUEL_SETTINGS, mode: "rush" } }), PLAYER.id, 60_000);
+    expect(skipIn(panel).closest<HTMLElement>(".btnrow")!.hidden).toBe(false);
+    skipIn(panel).click();
+    expect(pressed).toBe(1);
+    panel.setSkips(0);
+    expect(skipIn(panel).disabled).toBe(true);
+  });
+
+  test("and a round of one puzzle has none", () => {
+    const panel = createDuelPanel();
+    panel.update(duelView(), PLAYER.id, 60_000);
+    expect(skipIn(panel).closest<HTMLElement>(".btnrow")!.hidden).toBe(true);
+  });
+});
+
 function duelView(overrides: Partial<DuelView> = {}): DuelView {
   return {
     id: "duel-1",
@@ -309,6 +400,65 @@ function cardButton(card: HTMLElement, label: RegExp): HTMLButtonElement {
   if (!found) throw new Error(`No ${label} button on the result card`);
   return found;
 }
+
+describe("the rooms on the 1v1 screen", () => {
+  const room = (id: string, rounds = 3): DuelView =>
+    duelView({ id, phase: "lobby", settings: { ...DEFAULT_DUEL_SETTINGS, rounds }, players: [{ ...RIVAL, connected: true, score: 0, wantsRematch: false }] });
+
+  /** Into 1v1, with the server's welcome read. */
+  async function waiting(inServer: boolean, connection: Parameters<typeof boot>[1] = {}) {
+    const booted = await boot(undefined, connection);
+    internals(booted.app).enterDuel();
+    const socket = FakeSocket.opened.at(-1)!;
+    frame(socket, { type: "welcome", playerId: PLAYER.id, open: [], inServer });
+    const text = () => booted.root.querySelector(".explore")?.textContent ?? "";
+    const rows = () => [...booted.root.querySelectorAll<HTMLElement>(".explore__item")];
+    return { socket, text, rows };
+  }
+
+  test("appear, change and go while the player waits", async () => {
+    const { socket, text, rows } = await waiting(true);
+    expect(text()).toContain("No rooms open here.");
+
+    frame(socket, { type: "lobbies", open: [room("a"), room("b")] });
+    expect(text()).toContain("2 open rooms in this server");
+
+    // The row being chosen is the same row afterwards, focus and all.
+    const second = rows()[1]!;
+    second.focus();
+    frame(socket, { type: "lobbies", open: [room("b", 5)] });
+    expect(rows()).toEqual([second]);
+    expect(document.activeElement).toBe(second);
+    expect(second.textContent).toContain("Best of 5");
+
+    frame(socket, { type: "lobbies", open: [] });
+    expect(rows()).toHaveLength(0);
+    expect(text()).toContain("No rooms open here.");
+  });
+
+  test("a browser sign-in with no server is told why it sees none, and what to do", async () => {
+    const { socket, text } = await waiting(false);
+    expect(text()).toContain("not linked to a Discord server");
+    expect(text()).toContain("inside the club's Discord server");
+    expect(text()).toContain("sign in again");
+    expect(text()).not.toContain("in this server");
+
+    frame(socket, { type: "lobbies", open: [room("a")] });
+    expect(text()).toContain("1 open room from other players without a server");
+    expect(text()).not.toContain("in this server");
+  });
+
+  test("opened in Discord outside a server, it is not told to sign out", async () => {
+    const { text } = await waiting(false, { connection: { inDiscord: true } });
+    expect(text()).toContain("not opened from a Discord server");
+    expect(text()).not.toContain("sign out");
+  });
+
+  test("somebody in a server is told nothing of the kind", async () => {
+    const { text } = await waiting(true);
+    expect(text()).not.toContain("not linked");
+  });
+});
 
 describe("a duel the server closes after its match is over", () => {
   test("for a handover: the result stays, one quiet line, no toast, and the rematch is gone", async () => {

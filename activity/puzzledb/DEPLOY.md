@@ -510,9 +510,10 @@ restart drops every connection through the tunnel, the game's duels and open
 activities included.
 
 **(c) DNS plus Caddy or nginx.** Point a DNS-only (not proxied) record for
-db.tetrisatuci.org at this box, and have the proxy **overwrite** both headers the
-site counts callers by. A client can send `Cf-Connecting-Ip` itself; passed through,
-it would let anybody pick their own rate-limit bucket.
+db.tetrisatuci.org at this box, and have the proxy **write** `X-Forwarded-For`, the
+header the site counts callers by. A client can send that itself; passed through, it
+would let anybody pick their own rate-limit bucket. The site does not read
+`Cf-Connecting-Ip`; blanking it below only keeps a client's own from going further.
 
 Caddy, which fetches its own certificate:
 
@@ -545,9 +546,9 @@ use (a) or (b) there.
 
 **Why there is no `TRUST_PROXY` here.** The game has one because it can be reached
 directly. The site listens on 127.0.0.1 only, so every peer it can ever see is the
-proxy on this box, and it always counts callers by `Cf-Connecting-Ip`, then the last
-`X-Forwarded-For` entry. The proxy's half of that bargain is writing them: cloudflared
-does so itself, and Caddy and nginx need the lines above.
+proxy on this box, and it always counts callers by the last `X-Forwarded-For` entry.
+The proxy's half of that bargain is writing it: Cloudflare does so itself, and Caddy
+and nginx need the lines above.
 
 ---
 
@@ -774,11 +775,15 @@ When only the site is wrong, take it down and report it instead.
 
 ## Restoring the game's database from a backup
 
-Stop the site first and start it last:
+The steps are the deploy tool's,
+[*Restoring a database from a backup*](../tools/deploy/README.md#restoring-a-database-from-a-backup),
+on a migrated box or not. Follow them whole: a backup copied over the database beside
+a leftover `-wal` is corrupted by it. The site's part is to stop first, and to start
+only once the game is up on the restored file:
 
 ```sh
 pm2 stop puzzle-db        # under systemd: sudo systemctl stop puzzle-db
-# ... restore the game's database and start the game ...
+# ... every step there, through starting the game ...
 pm2 start puzzle-db       # under systemd: sudo systemctl start puzzle-db
 ```
 

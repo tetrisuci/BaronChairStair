@@ -177,7 +177,7 @@ async function caller(name: string, loseFirstReply = false) {
     clock: clock(),
     fetch: async (url, init) => {
       const headers = new Headers(init.headers);
-      headers.set("Cf-Connecting-Ip", `hand-in-${name}`);
+      headers.set("X-Forwarded-For", `hand-in-${name}`);
       const response = await fetchApp(new Request(url, { ...init, headers }));
       if (init.method === "POST" && !url.endsWith("/start")) {
         bodies.push(JSON.parse(init.body as string));
