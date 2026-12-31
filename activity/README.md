@@ -642,7 +642,8 @@ clears.
 ten cells by twenty with row 0 on the floor, which is the shape and the
 direction a rendered frame arrives in — so a test needs no second playfield.
 The palette steps aside and the run is painted into the cells that were being
-clicked on. It is the real engine under the player's own handling, and nothing
+clicked on. It is the real engine under the player's own handling, played with
+the keys or with the game's own taps and drags on that same grid, and nothing
 about it is scored. Nor is it filed until the author presses Submit — and then
 the last run they played on this draft is what is sent, to become the puzzle's
 solution and the source of its target. What it tells the author:
@@ -810,9 +811,11 @@ would overwrite the first one's note, rating and allocated id and still look
 like a clean decision. A second attempt answers `409` naming who got there
 first.
 
-**Accept's note is optional; reject's is not.** A rejection is the only thing
-the author ever hears back about a puzzle they wrote. An acceptance needs no
-note because the puzzle turning up in the archive is the message.
+**Accept's note is optional; reject's is not.** "No" with no reason is the one
+outcome nobody can act on. The note is kept with the submission and goes no
+further: nothing tells the author they were turned down or shows them why, so
+the officer has to. An acceptance needs no note because the puzzle turning up in
+the archive is the message.
 
 **The reviewer's difficulty is the one that counts**, and under full rotation it
 routes: `dailyTierOf` reads it to pick which of the day's four a puzzle can be,

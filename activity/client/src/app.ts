@@ -313,6 +313,8 @@ export class App {
    */
   private builderRun: PuzzleRun | null = null;
   private builderPuzzle: PuzzlePrompt | null = null;
+  /** Pointer play on the builder's grid, there only while `builderRun` is. */
+  private builderPointer: PointerPlayHandle | null = null;
   private daily: DailyResponse | null = null;
   /** The read of the day under way, so everything that wants one shares it. */
   private dayRead: Promise<boolean> | null = null;
@@ -1450,7 +1452,7 @@ export class App {
     // opens the settings between the last piece and Submit would otherwise have
     // their run replayed under controls they never played it with.
     const handling = this.settings.value.handling;
-    this.builderRun = new PuzzleRun(puzzle, handling, {
+    const run = new PuzzleRun(puzzle, handling, {
       onFrame: (view, snapshot) => this.builder?.showTest(view, snapshot),
       // The end of a run is the only artefact a submission can be built from.
       // Nothing is filed here — the builder holds it, and holds it only while
@@ -1458,9 +1460,37 @@ export class App {
       onFinish: (snapshot, events) => this.keepBuilderSolve(snapshot, events, handling),
       onLock: () => undefined,
     });
+    this.builderRun = run;
+    if (this.builder) this.builderPointer = this.attachBuilderPointer(this.builder, run);
     this.input.setGameInputEnabled(true);
-    this.builderRun.renderOnce();
+    run.renderOnce();
     this.updateNotice.refresh();
+  }
+
+  /**
+   * The game's own pointer play, on the grid a test is played on.
+   *
+   * The stage it is attached to for every other mode is not mounted here, and a
+   * phone has no other way to play: without this a phone author could draw a
+   * puzzle and never make the solve that Submit needs. Attached per run and not
+   * once per builder, because between tests the same grid is a canvas to paint
+   * on and every contact on it belongs to the brush.
+   */
+  private attachBuilderPointer(builder: Builder, run: PuzzleRun): PointerPlayHandle {
+    return attachPointerPlay(builder.playSurface.element, {
+      sampleAt: builder.playSurface.sampleAt,
+      grabBase: () => run.grabBase(),
+      carryAt: (shift) => run.carryAt(shift),
+      settleAt: () => run.settleAt(),
+      slamDrop: (origin) => run.slamDrop(origin),
+      cancelCarry: () => run.cancelCarry(),
+      contactDown: () => run.contactDown(),
+      contactUp: () => run.contactUp(),
+      rotate: () => run.tap("rotateCW"),
+      hold: () => run.tap("hold"),
+      undo: () => this.stepHistory("undo"),
+      redo: () => this.stepHistory("redo"),
+    });
   }
 
   private stopBuilderTest(): void {
@@ -1488,6 +1518,9 @@ export class App {
    * reason, which is why there is nothing new in the runner for this.
    */
   private endBuilderRun(): void {
+    // First, while there is still a run for a live drag to be cancelled on.
+    this.builderPointer?.dispose();
+    this.builderPointer = null;
     const run = this.builderRun;
     // `run.handling`, not the settings: a handling change is one of the things
     // that ends a run this way, and by now the settings hold the new one.

@@ -184,15 +184,15 @@ export function readReviewerNote(value: unknown): string | null {
 /**
  * The same note, where there has to be one.
  *
- * A rejection is the only thing an author ever hears back about a puzzle they
- * wrote, and "no" with no reason is the one review outcome nobody can act on.
+ * "No" with no reason is the one review outcome nobody can act on. The note is
+ * kept with the submission; nothing sends it to the author.
  * An acceptance needs none: the puzzle appearing in the archive is the message.
  */
 export function readRejectionNote(value: unknown): string {
   const note = readReviewerNote(value);
   if (!note) {
     throw new HTTPException(400, {
-      message: "A rejection needs a reason — it is the only thing the author hears back",
+      message: "A rejection needs a reason",
     });
   }
   return note;
