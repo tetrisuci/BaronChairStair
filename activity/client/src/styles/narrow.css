@@ -141,15 +141,20 @@
    *
    * Rows are the contract that keeps the stage full-height: row one is
    * the left rail at its natural height, row two takes all the slack, the
-   * stage spans both. The 230 is `.stage`'s own floor, imported so the
-   * deck can *scroll* when column and floor no longer both fit — a short
-   * window gets a usable board below a reachable column, not an
-   * overflowing viewport. An all-`1fr` template would let the right
-   * rail's content size its own implicit row and grow the deck instead.
+   * stage spans both — so the board is exactly as tall as the deck you can
+   * see, whatever the column holds. Row two has no floor on purpose. It
+   * used to borrow the stage's 230, and a rush panel plus 230 is taller
+   * than a small phone: the deck grew past the screen, and the board,
+   * centred in it, lost its floor rows below the fold while the clock ran.
+   * A column that does not fit scrolls inside its own row instead. The
+   * stage keeps its own 230 floor, so a deck shorter than that still
+   * scrolls; the last block of this file covers a window too short for any
+   * of this. An all-`1fr` template would let the right rail's content size
+   * its own implicit row and grow the deck instead.
    */
   .deck.deck--play:not(:has(.build__board)) {
     grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: auto minmax(230px, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
     overflow-y: auto;
     scrollbar-width: none;
   }
@@ -206,21 +211,90 @@
    * content does: `flex: 0 1 auto` sizes the panel to the queue it holds
    * (a three-piece queue gets a three-piece panel, no stretched emptiness
    * below the last row) and shrinks it when the window cannot afford the
-   * whole order — down to its ~3-row floor, past which the queue itself
-   * scrolls. `min-height: 0` is what lets it shrink; without it a column
-   * flex item refuses to go below its content and the rail scrolls while
-   * the queue sits full-length inside it.
+   * whole order, past which the queue itself scrolls. `min-height: 0` is
+   * what lets it shrink; without it a column flex item refuses to go below
+   * its content and the rail scrolls while the queue sits full-length
+   * inside it.
    */
   .deck.deck--play:not(:has(.build__board)) > .rail > .panel:has(.queue) {
     flex: 0 1 auto;
-    /* No floor: content sizing already gives a short queue the panel its
-       rows need, and under pressure any floor above zero spills the panel
-       past the rail's bottom edge, where the credits strip paints over it —
-       the "queue cut off on a square window" bug. Yielding is the queue's
-       job; the queue inside scrolls once the panel is squeezed. */
     min-height: 0;
     overflow: hidden;
   }
+  /*
+   * ...but never below its next two pieces, because a queue squeezed to its
+   * caption is a queue nobody can play from. Two rows, the gap between them,
+   * and the panel's own caption, padding and edge. Only where there are two
+   * pieces left to show: content sizing already gives a shorter queue what it
+   * needs. Past this the right rail scrolls, so the panel cannot spill over
+   * the credits strip.
+   */
+  .deck.deck--play:not(:has(.build__board)) > .rail > .panel:has(.queue__row:nth-child(2)) {
+    min-height: 112px;
+  }
+
+  /*
+   * The rush and 1v1 panels, folded for the column.
+   *
+   * Desktop gives the clock a line of its own at 38px. Here it shares the
+   * caption's line, and the rows close up: the panel sits above the goal and
+   * the queue, so every line it takes is one of theirs. Keyed off the clock,
+   * which only those two panels have.
+   */
+  .deck.deck--play:not(:has(.build__board)) > .rail > .panel:has(> .rush__time) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 2px 6px;
+    padding-inline: 8px;
+  }
+  .deck.deck--play:not(:has(.build__board)) > .rail > .panel > .rush__time {
+    justify-content: flex-end;
+    padding: 0;
+  }
+  .deck.deck--play:not(:has(.build__board)) > .rail > .panel > .rush__time .rush__clock { font-size: 22px; }
+  .deck.deck--play:not(:has(.build__board)) > .rail > .panel:has(> .rush__time) > :not(.panel__caption, .rush__time) {
+    grid-column: 1 / -1;
+  }
+  .deck.deck--play:not(:has(.build__board)) > .rail > .panel:has(> .rush__time) > .stat {
+    padding: 0;
+    border-bottom: none;
+    line-height: 1.2;
+  }
+  /* The buttons share one line, and a label too long for its share folds inside
+     its button: the armed "Confirm" is four seconds of a longer word, and must
+     not cost the queue a row while it lasts. */
+  .deck.deck--play:not(:has(.build__board)) > .rail > .panel:has(> .rush__time) > .btnrow { flex-wrap: nowrap; gap: 4px; margin-top: 3px; }
+  .deck.deck--play:not(:has(.build__board)) > .rail > .panel:has(> .rush__time) > .btnrow > .btn {
+    flex: 1 1 auto;
+    padding: 7px 2px;
+    font-size: 9px;
+    line-height: 1.15;
+  }
+  /*
+   * The armed button's warning hangs below the panel for the four seconds it
+   * lasts, over the hold bay. In the flow it was four more lines, and the goal
+   * and the queue jumped down the screen each time somebody reached for it.
+   */
+  .deck.deck--play:not(:has(.build__board)) > .rail > .panel > .rush__hint {
+    position: absolute;
+    top: 100%;
+    left: calc(-1 * var(--edge));
+    right: calc(-1 * var(--edge));
+    z-index: 2;
+    margin: 0;
+    padding: 5px 7px;
+    border: var(--edge) solid var(--warn);
+    border-radius: var(--radius-sm);
+    background: var(--cream);
+  }
+
+  /* Hold's caption sits beside its bay: one piece does not need two lines. */
+  .deck.deck--play:not(:has(.build__board)) > .rail > .panel:has(> .bay) {
+    flex-direction: row;
+    align-items: center;
+  }
+  .deck.deck--play:not(:has(.build__board)) > .rail > .panel > .bay { flex: 1 1 auto; }
   /*
    * The history buttons leave with the column, not only with the phone:
    * the actions live on the keyboard (desktop-square windows) and the
@@ -319,7 +393,8 @@
     gap: 5px;
   }
   .deck.deck--play:not(:has(.build__board)) .rail .panel__caption { font-size: 10px; }
-  .deck.deck--play:not(:has(.build__board)) .rail .bay { min-height: 36px; padding: 4px; }
+  .deck.deck--play:not(:has(.build__board)) .rail .bay { min-height: 34px; padding: 2px; }
+  .deck.deck--play:not(:has(.build__board)) > .rail > .panel:has(.queue__row:nth-child(2)) { min-height: 98px; }
   .deck.deck--play:not(:has(.build__board)) .rail .meter__value { font-size: 18px; }
   .deck.deck--play:not(:has(.build__board)) .rail .meter__track { height: 8px; }
   .deck.deck--play:not(:has(.build__board)) .rail .stat { padding: 2px 0; border-bottom: none; }
@@ -375,6 +450,80 @@
 }
 
 /*
+ * A run on a short screen: a small phone, or any phone with the browser's bars
+ * showing.
+ *
+ * The board, the goal and the next two pieces all have to be on screen while
+ * the clock runs, and at 375x553 the page's own furniture was taking 160px of
+ * the height they need. So for as long as a run is up, the header and the
+ * credits strip are one line each and the goal panel keeps only what is not
+ * said elsewhere. All of it comes back with the run's end, and on any screen
+ * with the height to spare.
+ */
+@media (max-width: 880px) and (max-height: 760px) {
+  .sheet:has(> .deck--play) { gap: 6px; }
+
+  /* The controls slide sideways rather than wrap, so none of them is lost: the
+     one cut by the edge is what says there are more. The padding is the
+     buttons' own hard shadow, which a scroller would otherwise shave off. */
+  .sheet:has(> .deck--play) > .masthead { flex-wrap: nowrap; min-width: 0; }
+  .sheet:has(> .deck--play) .masthead__spacer { display: none; }
+  .sheet:has(> .deck--play) .masthead__meta {
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    padding: 0 3px 3px 0;
+  }
+  .sheet:has(> .deck--play) .masthead__meta::-webkit-scrollbar { display: none; }
+  .sheet:has(> .deck--play) .masthead__controls { flex: none; flex-wrap: nowrap; margin-left: auto; }
+
+  /* The portrait is the tallest thing in the row; without its margin it is the
+     height of the buttons beside it. */
+  .sheet:has(> .deck--play) .masthead__me { padding: 0; }
+
+  /* The countdown to tomorrow is the front page's; mid-run the strip says whose
+     puzzle this is, and a long title is cut rather than given a second line. */
+  .sheet:has(> .deck--play) > .credits { flex-wrap: nowrap; min-width: 0; }
+  .sheet:has(> .deck--play) .credits__title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sheet:has(> .deck--play) .credits__pips { flex: none; }
+  .sheet:has(> .deck--play) > .credits > .label,
+  .sheet:has(> .deck--play) .credits__countdown { display: none; }
+
+  /* A line of padding less in every panel, which is a row of the queue. */
+  .deck.deck--play:not(:has(.build__board)) .rail .panel { padding: 5px 8px 6px; gap: 5px; }
+  .deck.deck--play:not(:has(.build__board)) > .rail > .panel:has(.queue__row:nth-child(2)) { min-height: 97px; }
+
+  /* "4 attack · 3 pieces": the meter above it has the one, and the queue's
+     numbers the other. */
+  .deck.deck--play:not(:has(.build__board)) > .rail .goal__sub { display: none; }
+  .deck.deck--play:not(:has(.build__board)) > .rail .goal__progress { margin-top: 0; gap: 0; line-height: 1.2; }
+  .deck.deck--play:not(:has(.build__board)) > .rail > .panel:has(> .goal__text) { gap: 3px; }
+  /* The one tinted card in capitals is the goal, with or without the word; and
+     the bar fills the rest of its own count's line. */
+  .deck.deck--play:not(:has(.build__board)) > .rail > .panel:has(> .goal__text) > .panel__caption { display: none; }
+  .deck.deck--play:not(:has(.build__board)) > .rail .goal__meter {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 6px;
+  }
+}
+
+@media (max-width: 560px) and (max-height: 760px) {
+  /* The four blocks are still the way home; the word is a line of its own. */
+  .sheet:has(> .deck--play) .masthead__mark { display: none; }
+  .deck.deck--play:not(:has(.build__board)) > .rail > .panel:has(.queue__row:nth-child(2)) { min-height: 94px; }
+}
+
+/*
  * Too short for even the smallest usable board.
  *
  * `.stage` has a floor, so past this point the deck cannot shrink any further
@@ -418,4 +567,14 @@
    * board and not two disagreeing answers.
    */
   .build__grid { min-height: 360px; }
+}
+
+/*
+ * Short and narrow at once: a small phone on its side. The board and the column
+ * cannot both fit here, so the play column's second row takes the stage's floor
+ * back and the deck scrolls between them, as the block above has it do for
+ * every other layout.
+ */
+@media (max-width: 880px) and (max-height: 380px) {
+  .deck.deck--play:not(:has(.build__board)) { grid-template-rows: auto minmax(230px, 1fr); }
 }
