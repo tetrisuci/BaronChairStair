@@ -1692,6 +1692,8 @@ export class App {
     // mounted, because relayout draws the solution player whenever there is
     // one and would otherwise paint the last round's answer over this round.
     this.duelIntermissionAt = null;
+    // And the countdown to it, which nothing else would ever take down.
+    this.duelPanel.say("");
     this.solutionPlayer = null;
     this.badge.hide();
     this.hud.setPuzzle(puzzle);
@@ -2614,6 +2616,8 @@ export class App {
       void this.loadLeaderboard();
       return;
     }
+    // Its locks are the day's: yesterday's puzzles open, and today's do not.
+    if (this.mode === "explore") this.paintExplorer();
     const phase = this.run?.snapshot().phase;
     if (this.sheet?.scored && phase !== undefined && phase !== "solved") {
       this.toast(DAY_ENDED, LONG_TOAST_MS);
@@ -2917,10 +2921,13 @@ export class App {
       // does not carry, so they are asked for by name — and dropped if the
       // player has moved on to another sheet since.
       if (!sheet || this.sheet !== sheet) return;
-      if (day !== sheet.day || !tierBoard) {
+      if (day !== sheet.day) {
         this.leaderboard.say("That day is over, so its board is no longer shown here.");
         return;
       }
+      // An older server, which a rollback leaves an open page talking to, does
+      // not know the question. Rows this sheet already has are kept.
+      if (!tierBoard) throw new Error("The server sent no board for this puzzle");
       this.leaderboard.update(tierBoard, self);
       this.boardSheet = sheet;
     } catch {

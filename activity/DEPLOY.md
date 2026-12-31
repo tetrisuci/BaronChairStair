@@ -242,7 +242,11 @@ nothing but Cloudflare can reach the proxy: the case it is for is nginx or Caddy
 behind an orange-cloud record, where the last `X-Forwarded-For` entry is
 Cloudflare's own address. A tunnel works with `true`.
 
-**An upgrade needs no edit here**: a box with `TRUST_PROXY=true` keeps it.
+**What an upgrade needs here.** Behind nginx or Caddy with a DNS-only record, or
+behind a tunnel, nothing: a box with `TRUST_PROXY=true` keeps it. Where nginx or
+Caddy is behind an orange-cloud record, change it to `TRUST_PROXY=cloudflare` in
+the same deploy, or everybody arriving through one Cloudflare address shares one
+allowance.
 
 So it is off unless you say otherwise, and the failure that causes is the loud
 one: every player counts as one caller, they share one bucket, and somebody
@@ -264,13 +268,14 @@ everybody at one address who is not signed in, guests included, shares one count
 | | Each player | Everybody else at an address | The address in all |
 |---|---|---|---|
 | Sign-in | — | — | 60 |
-| Daily hand-in | 20 | 40 | 120 across all three hand-ins |
-| Practice hand-in | 20 | 40 | |
-| Rush hand-in | 12 | 40 | |
+| Daily hand-in | 20 | 40, and 60 across all three hand-ins | 120 across all three hand-ins |
+| Practice hand-in | 20 | 40, within the same 60 | |
+| Rush hand-in | 12 | 40, within the same 60 | |
 | Rush start | 6 | 40 | — |
 | Everything, those included | 240 | 600 | 1200 |
 
-They fit about forty people playing from one Wi-Fi address. `/api/public`,
+They fit about forty people playing from one Wi-Fi address, and half of an
+address's hand-ins are always left to its signed-in players. `/api/public`,
 submissions and the review routes have limits of their own, by address.
 
 ### Turning browser play on

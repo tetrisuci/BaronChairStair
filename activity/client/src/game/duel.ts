@@ -25,6 +25,7 @@ import type { Handling } from "@shared/tetris/handling";
 import type { GameKey, InputEvent } from "@shared/tetris/verify";
 import type { BoardView } from "../render/board";
 import { PuzzleRun, type RunSnapshot } from "./runner";
+import { SKIP_GUARD_MS } from "./rush";
 
 /** How often the opponent is told how far along we are. */
 const PROGRESS_EVERY_MS = 400;
@@ -130,6 +131,7 @@ export class DuelClient {
   private lastProgressAt = 0;
   /** Set once a claim is away, so a restart cannot send it twice. */
   private claimed = false;
+  private lastSkipAt = 0;
   /**
    * Which puzzle of the match the run in front of us is: the round number, or
    * the place in the stack. Taken from the frame that dealt it and handed back
@@ -202,8 +204,16 @@ export class DuelClient {
     this.send({ type: "leave" });
   }
 
-  /** Rush only: give up on this puzzle and take the next. Bounded server-side. */
+  /**
+   * Rush only: give up on this puzzle and take the next. Bounded server-side.
+   *
+   * Two things are not a skip, as in a rush played alone: the second half of a
+   * double tap, which would spend the other one on a puzzle nobody had seen,
+   * and a press while a solve is with the referee.
+   */
   skip(): void {
+    if (this.claimed || Date.now() - this.lastSkipAt < SKIP_GUARD_MS) return;
+    this.lastSkipAt = Date.now();
     this.send({ type: "skip" });
   }
 

@@ -52,12 +52,18 @@ import type { Dataset, DatasetSources, DayPin, GameSnapshot, Policy } from "./ty
  * Throws whatever `PuzzleArchive.load` throws on bad data — a malformed
  * `puzzles.json`, two puzzles claiming one id — which is the refresher's cue to
  * keep serving the last dataset that built.
+ *
+ * @param acceptRefilled whether to build from published rows that leave a tier
+ * empty, which `load` fills from the club's own file so that the game can start.
+ * That is better than no site and worse than the last good one, so the refresher
+ * asks for it only while it has nothing to serve; otherwise this throws.
  */
 export function buildDataset(
   snapshot: GameSnapshot,
   sources: DatasetSources,
   builtAt: number,
   policy: Policy = POLICY,
+  acceptRefilled = true,
 ): Dataset {
   const archive = PuzzleArchive.load(
     sources.puzzlesPath,
@@ -67,6 +73,9 @@ export function buildDataset(
     trackedAnswers(sources.trackedArchivePath),
     snapshot.published,
   );
+  if (!acceptRefilled && archive.tiersRefilled.length > 0) {
+    throw new Error(`the archive has no ${archive.tiersRefilled.join(" or ")} puzzles of its own`);
+  }
   const codes = trackedCodes(sources.trackedArchivePath);
   const puzzles = archive.puzzles
     .filter((puzzle) => !isWithheld(puzzle.id, policy))

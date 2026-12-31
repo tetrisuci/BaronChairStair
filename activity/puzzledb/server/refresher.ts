@@ -67,7 +67,13 @@ export interface RefresherDependencies {
   /** `readSnapshot`. */
   readonly read: (db: Database, clockToday: number, firstTieredDay: number) => GameSnapshot;
   /** `buildDataset`. */
-  readonly build: (snapshot: GameSnapshot, sources: DatasetSources, builtAt: number, policy: Policy) => Dataset;
+  readonly build: (
+    snapshot: GameSnapshot,
+    sources: DatasetSources,
+    builtAt: number,
+    policy: Policy,
+    acceptRefilled: boolean,
+  ) => Dataset;
 }
 
 export interface Refresher {
@@ -159,7 +165,9 @@ class PollingRefresher implements Refresher {
     const snapshot = deps.read(db, today, deps.policy.firstTieredDay);
     const inputs = Bun.hash(JSON.stringify([snapshot, stamps]));
     if (this.serving === null || inputs !== this.lastInputs) {
-      this.serve(deps.build(snapshot, deps.sources, now, deps.policy));
+      // The game refuses to reload onto rows that empty a tier and keeps the pool
+      // it has, so the site keeps what it is serving too.
+      this.serve(deps.build(snapshot, deps.sources, now, deps.policy, this.serving === null));
       this.lastInputs = inputs;
     }
     this.askIfStale(snapshot.newestPinnedDay, today);

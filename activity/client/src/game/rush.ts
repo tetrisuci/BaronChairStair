@@ -30,7 +30,7 @@ const ADVANCE_MS = 420;
  * keypress or an impatient double-tap must not spend the pair in one go. It is
  * short enough that deliberately skipping twice in a row never feels blocked.
  */
-const SKIP_GUARD_MS = 350;
+export const SKIP_GUARD_MS = 350;
 
 /**
  * The server's slack on the five minutes: a hand-in arriving up to this long

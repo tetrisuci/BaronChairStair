@@ -13,7 +13,7 @@
  * plain data, and the loop it starts is stubbed out below.
  */
 
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, test, setSystemTime } from "bun:test";
 import { readFileSync } from "node:fs";
 import { DuelClient } from "../client/src/game/duel";
 import { DUEL_FRAME_BYTES_MAX, type DuelEvent, type DuelView } from "../shared/duel";
@@ -57,6 +57,39 @@ function trace(): { calls: string[]; client: DuelClient; frames: RunSnapshot[] }
 function deliver(client: DuelClient, event: DuelEvent): void {
   (client as unknown as { receive(event: DuelEvent): void }).receive(event);
 }
+
+describe("skipping in a rush duel", () => {
+  /** The client as if it were connected, with what it sends kept. */
+  function connected(): { client: DuelClient; sent: () => string[] } {
+    const { client } = trace();
+    const kinds: string[] = [];
+    (client as unknown as { send(command: { type: string }): void }).send = (command) => void kinds.push(command.type);
+    return { client, sent: () => kinds };
+  }
+
+  test("a double tap is one skip, and a second press later is another", () => {
+    const { client, sent } = connected();
+    try {
+      setSystemTime(1_000_000);
+      client.skip();
+      setSystemTime(1_000_130);
+      client.skip();
+      expect(sent()).toEqual(["skip"]);
+      setSystemTime(1_000_600);
+      client.skip();
+      expect(sent()).toEqual(["skip", "skip"]);
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("a press while a solve is with the referee is not one", () => {
+    const { client, sent } = connected();
+    (client as unknown as { claimed: boolean }).claimed = true;
+    client.skip();
+    expect(sent()).toEqual([]);
+  });
+});
 
 describe("a round is put on screen before it is drawn", () => {
   test("the round frame mounts the playfield before the first board frame", () => {
