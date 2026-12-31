@@ -247,6 +247,15 @@ describe("the leaderboards", () => {
   });
 });
 
+describe("the day's board", () => {
+  test("carries one tier's own rows when asked for it by name, and only then", async () => {
+    expect(await (await get("/api/daily/leaderboard")).json()).not.toHaveProperty("tierBoard");
+    const { tierBoard } = await (await get("/api/daily/leaderboard?tier=easy")).json();
+    expect(Array.isArray(tierBoard)).toBe(true);
+    expect((await get("/api/daily/leaderboard?tier=nightmare")).status).toBe(400);
+  });
+});
+
 describe("the archive listing", () => {
   test("carries this player's own clears and no line counts", async () => {
     const body = await (await get("/api/archive")).json();

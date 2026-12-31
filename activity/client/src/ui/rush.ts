@@ -94,8 +94,10 @@ export interface RushPanel {
  * @param onEnd hands the run in early. Without it a player who has spent both
  * skips on a puzzle they cannot solve has no way out but to watch the clock,
  * and what they already solved is stuck behind it.
+ * @param onSkip leaves this puzzle for the next. The same as the skip key,
+ * which a phone does not have.
  */
-export function createRushPanel(onEnd: () => void): RushPanel {
+export function createRushPanel(onEnd: () => void, onSkip: () => void): RushPanel {
   const clock = el("span", { class: "rush__clock", text: "5:00" });
   const solved = el("span", { class: "stat__value", text: "0" });
   const skips = el("span", { class: "stat__value rush__pips", text: "" });
@@ -138,6 +140,17 @@ export function createRushPanel(onEnd: () => void): RushPanel {
     restore = setTimeout(disarm, HAND_IN_CONFIRM_MS);
   });
 
+  const skip = el("button", {
+    class: "btn btn--small",
+    text: "Skip",
+    title: "Leave this puzzle and take the next one",
+  });
+  skip.addEventListener("click", () => {
+    // Not left focused: Enter would press it again, and a skip cannot be undone.
+    skip.blur();
+    onSkip();
+  });
+
   const element = panel(
     "Rush",
     { class: "panel--tinted" },
@@ -145,7 +158,7 @@ export function createRushPanel(onEnd: () => void): RushPanel {
     row("Solved", solved),
     row("Skips", skips),
     row("Puzzle", position),
-    el("div", { class: "btnrow" }, handIn),
+    el("div", { class: "btnrow" }, skip, handIn),
     hint,
   );
 
@@ -156,6 +169,8 @@ export function createRushPanel(onEnd: () => void): RushPanel {
       clock.classList.toggle("rush__clock--urgent", snapshot.remainingMs < URGENT_MS);
       solved.textContent = String(snapshot.solved);
       skips.textContent = skipPips(snapshot.skipsLeft, skipBudget);
+      // Also between a solve and the next puzzle, when there is nothing to skip.
+      skip.disabled = snapshot.skipsLeft === 0 || snapshot.advancing;
       position.textContent = `${snapshot.position} / ${snapshot.total}`;
     },
   };
@@ -211,7 +226,7 @@ export function createRushIntro(
       blurb.textContent =
         `${minutes} minutes, as many puzzles as you can. A dead board just starts the ` +
         `same puzzle over, so the only way past one you cannot crack is ${skips} skips — ` +
-        `press ${skipKeyName}. ` +
+        `press Skip, or ${skipKeyName} on a keyboard. ` +
         (practiceOnly ? "Every practice run deals its own order." : "Everyone gets today's order.");
       already.hidden = playedToday === null;
       if (playedToday) {
@@ -243,6 +258,10 @@ export interface RushResultCard {
     ranked: boolean;
     isFirst: boolean;
     best: number;
+    /** A practice run, which is filed nowhere whatever the server answered. */
+    practice?: boolean;
+    /** Why the server did not take a run that would have counted, if it did not. */
+    problem?: string | null;
   }): void;
 }
 
@@ -278,7 +297,7 @@ export function createRushResultCard(
 
   return {
     element,
-    update({ run, played, ranked, isFirst, best }) {
+    update({ run, played, ranked, isFirst, best, practice = false, problem = null }) {
       headline.textContent = run.solved === 1 ? "1 solved" : `${run.solved} solved`;
       replaceChildren(
         rows,
@@ -287,13 +306,15 @@ export function createRushResultCard(
         run.solved > 0 ? stat("Last solve at", formatDuration(run.timeToLastSolveMs)) : null,
         stat("Best ever", Math.max(best, run.solved)),
       );
-      note.textContent = !ranked
-        ? isFirst
-          ? "Practice run — nothing was filed."
-          : "Not filed — the day's first run is the one that counts."
-        : isFirst
-          ? "Filed for today."
-          : "Today's rush was already on the board, so this one was not filed.";
+      note.textContent = practice
+        ? "Practice run — nothing was filed."
+        : problem !== null
+          ? `Could not file it. ${problem}`
+          : !ranked
+            ? "Not filed — the day's first run is the one that counts."
+            : isFirst
+              ? "Filed for today."
+              : "Today's rush was already on the board, so this one was not filed.";
 
       // Every puzzle they actually reached, in the order they met them, and a
       // way back into any of them. Losing one to the clock is the moment you

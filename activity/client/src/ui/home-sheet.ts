@@ -46,6 +46,8 @@ export interface SheetOptions {
   readonly hero: boolean;
   /** Puzzle ids this player has opened today — see `started.ts`. */
   readonly started: ReadonlySet<number>;
+  /** Tiers solved whose solve has not reached the server — see `unsent.ts`. */
+  readonly unsent?: ReadonlySet<DailyTier>;
   readonly onPick: (tier: DailyTier) => void;
 }
 
@@ -56,14 +58,17 @@ interface Chip {
 }
 
 /**
- * How the day has gone on this puzzle, in four states and one element.
+ * How the day has gone on this puzzle, in five states and one element.
  *
- * The four states and their precedence come across intact from the chooser,
+ * The states and their precedence come across intact from the chooser,
  * including the one that is easy to get backwards: a filed run outranks having
  * started it. A daily run reaches the server only when it solves, so "no run"
  * covers both a puzzle nobody has looked at and one the player is halfway
  * through — and the second of those is a card telling somebody they have not
  * played a puzzle they walked away from ten minutes ago.
+ *
+ * A solve still waiting to be sent sits between the two: it is not filed, and
+ * calling it "in progress" would send the player back to a puzzle they beat.
  *
  * The state word lives here and only here, which is why the meta line beside
  * it stops at the target.
@@ -72,12 +77,14 @@ interface Chip {
  * shouting label in the interface is. The same string is the button's own
  * label, and a screen reader given `SOLVED` may well spell it out.
  */
-function stateChip(entry: DailyEntry, started: ReadonlySet<number>): Chip {
+function stateChip(entry: DailyEntry, { started, unsent }: SheetOptions): Chip {
   const { puzzle, run } = entry;
   const [modifier, text] = run?.solved
     ? ["solved", `Solved ${formatDuration(run.totalMs)}`]
     : run
       ? ["filed", `Filed ${run.attack}/${run.targetAttack}`]
+      : unsent?.has(entry.tier)
+        ? ["open", "Solved, not sent yet"]
       : started.has(puzzle.id)
         ? ["open", "In progress"]
         : // The quietest of the four on purpose: a readout, not a verdict on a
@@ -140,7 +147,7 @@ export function todaySheet(entry: DailyEntry, options: SheetOptions): HTMLButton
   const { puzzle, run } = entry;
   const filed = run !== null;
   const hero = options.hero && !filed;
-  const chip = stateChip(entry, options.started);
+  const chip = stateChip(entry, options);
   const title = puzzle.title || `sheet ${puzzle.id}`;
   // Two of the archive's goals carry newlines, and a label is one line.
   //

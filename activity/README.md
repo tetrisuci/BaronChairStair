@@ -195,7 +195,9 @@ puzzles are played inside Discord.
   are still in it, and otherwise none. The signed session is kept in the browser's
   `localStorage` until the player signs out. A page load picks it up for the first
   three quarters of its life (`SESSION_TTL_HOURS`, 24 by default) and after that
-  asks for a new sign-in, so a session does not run out in the middle of a puzzle.
+  asks for a new sign-in. A tab left open can still outlive its session: the page
+  then says so, with a button to sign in again, and a daily solve that was refused
+  is kept in `localStorage` and sent once the same player is back.
   Discord's access token is never sent to the page.
 - **`ALLOW_GUEST_PLAY=true`** offers *Play as a guest*: the day's puzzles, the
   archive and practice rush. Runs are judged but no result is saved; settings are

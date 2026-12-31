@@ -7,10 +7,11 @@
  * vanished without a word. Every one of those routes is safe to send twice
  * (the daily upserts, the rush remembers its ticket, a clear remembers its receipt),
  * so the client now asks again for about fifteen seconds — but only when
- * nobody answered, or a proxy answered for a server that was not there.
+ * nobody answered, or a proxy answered for a server that was not there. A 429
+ * is asked again too, once the wait it names is over.
  *
- * What is pinned here is the line between the two kinds of failure. A 4xx is
- * the server's considered answer and asking again cannot change it; a 500 is
+ * What is pinned here is the line between the two kinds of failure. Any other
+ * 4xx is the server's considered answer and asking again cannot change it; a 500 is
  * a bug, and a bug answered six times is six copies of the same log line. A
  * retry of either would also hold the player in front of "Reconnecting…" for
  * fifteen seconds before telling them the thing the first response said.
@@ -73,7 +74,11 @@ describe("which failures are worth asking again", () => {
     expect(isRetryableStatus(status)).toBe(true);
   });
 
-  test.each([400, 401, 403, 404, 408, 409, 413, 429, 500, 501])(
+  test("429 is about the minute, not the hand-in", () => {
+    expect(isRetryableStatus(429)).toBe(true);
+  });
+
+  test.each([400, 401, 403, 404, 408, 409, 413, 500, 501])(
     "%i is an answer, and asking again cannot change it",
     (status) => {
       expect(isRetryableStatus(status)).toBe(false);
@@ -100,7 +105,7 @@ describe("withHandInRetries", () => {
     expect(clock.waits).toEqual(HAND_IN_RETRY_DELAYS_MS.slice(0, 2));
   });
 
-  test.each([400, 403, 404, 408, 409, 429, 500])("a %i is never asked again", async (status) => {
+  test.each([400, 403, 404, 408, 409, 500])("a %i is never asked again", async (status) => {
     const clock = fakeClock();
     const { send, calls } = failingThen([status], "filed");
 
@@ -110,6 +115,39 @@ describe("withHandInRetries", () => {
     expect((failure as ApiError).status).toBe(status);
     expect(calls()).toBe(1);
     expect(clock.waits).toEqual([]);
+  });
+
+  /** Refuses once for being too many, naming how long to wait. */
+  function busyOnce(retryAfterMs: number | null): { send: () => Promise<string>; calls: () => number } {
+    let calls = 0;
+    return {
+      send: () => {
+        calls += 1;
+        return calls === 1 ? Promise.reject(new ApiError("Slow down a moment.", 429, retryAfterMs)) : Promise.resolve("filed");
+      },
+      calls: () => calls,
+    };
+  }
+
+  test("a 429 waits as long as it was asked to, and no less than the schedule", async () => {
+    for (const [asked, waited] of [[42_000, 42_000], [0, 500], [null, 500]] as const) {
+      const clock = fakeClock();
+      expect(await withHandInRetries(busyOnce(asked).send, {}, clock)).toBe("filed");
+      expect(clock.waits).toEqual([waited]);
+    }
+  });
+
+  test("a 429 with a deadline is tried once more at the deadline, not after it", async () => {
+    const clock = fakeClock(0);
+    expect(await withHandInRetries(busyOnce(42_000).send, { deadline: 9_000 }, clock)).toBe("filed");
+    expect(clock.waits).toEqual([9_000]);
+  });
+
+  test("a 429 asking for far longer than the server's own minute is not sat out", async () => {
+    const clock = fakeClock();
+    const { send, calls } = busyOnce(3_600_000);
+    await expect(withHandInRetries(send, {}, clock)).rejects.toBeInstanceOf(ApiError);
+    expect(calls()).toBe(1);
   });
 
   test("something that is not an ApiError is thrown at once", async () => {
@@ -388,6 +426,22 @@ describe("a connection lost after the response headers", () => {
     expect(network.sent).toHaveLength(1);
     expect(clock.waits).toEqual([]);
   });
+});
+
+describe("a hand-in refused for being one too many", () => {
+  for (const handIn of HAND_INS) {
+    test(`${handIn.name} waits for the server's Retry-After and goes again`, async () => {
+      const network = scriptedNetwork([
+        json(429, { error: "Slow down a moment." }, { "Retry-After": "37" }),
+        json(200, { solved: true }),
+      ]);
+      const clock = fakeClock();
+      await handIn.send(new Api("", { fetch: network.fetch, clock }));
+      expect(network.sent).toHaveLength(2);
+      expect(network.sent[1]).toEqual(network.sent[0]!);
+      expect(clock.waits).toEqual([37_000]);
+    });
+  }
 });
 
 describe("the daily filing", () => {

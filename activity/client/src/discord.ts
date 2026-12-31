@@ -25,6 +25,7 @@ import {
   forgetWebSession,
   readWebSession,
   saveWebSession,
+  sessionGuild,
   takeSignInReturn,
 } from "./web-sign-in";
 
@@ -45,6 +46,17 @@ export interface Connection {
   readonly practiceOnly: boolean;
   /** Leaves for Discord's sign-in. Null when there is nothing to sign in to, or no need. */
   readonly signIn: (() => void) | null;
+  /**
+   * Starts a new session once this one has run out. Null inside Discord, where
+   * only opening the activity again does. A guest's renews by itself.
+   */
+  readonly signInAgain: (() => void) | null;
+  /**
+   * Signed in from a browser by somebody the server has no Discord server for,
+   * so their results are on no club's board. Discord does not say which server
+   * a browser came from; the server goes by where they last played.
+   */
+  readonly noServer: boolean;
   /** Forgets this browser's session. Null where the browser holds none. */
   readonly signOut: (() => void) | null;
   /** Opens an absolute URL outside the activity, the way this host allows. */
@@ -120,6 +132,8 @@ async function connectToDiscord(api: Api, clientId: string): Promise<Connection>
     guest: session.guest,
     practiceOnly: false,
     signIn: null,
+    signInAgain: null,
+    noServer: false,
     signOut: null,
     openLink: externalLinkOpener(sdk.commands),
   };
@@ -134,6 +148,8 @@ async function connectAsGuest(
 ): Promise<Connection> {
   const session = await api.session({});
   api.setToken(session.token);
+  // Every guest is the same player, so a new session carries straight on.
+  api.renewWith(async () => (await api.session({})).token);
   return {
     api,
     player: session.player,
@@ -142,20 +158,30 @@ async function connectAsGuest(
     guest: true,
     practiceOnly,
     signIn,
+    signInAgain: signIn ?? (() => window.location.reload()),
+    noServer: false,
     signOut: null,
     openLink: externalLinkOpener(null),
   };
 }
 
-function signedInOnWeb(api: Api, player: PlayerProfile): Connection {
+function signedInOnWeb(
+  api: Api,
+  { token, player }: { readonly token: string; readonly player: PlayerProfile },
+  signIn: (() => void) | null,
+): Connection {
+  const guildId = sessionGuild(token);
   return {
     api,
     player,
-    guildId: null,
+    guildId: guildId ?? null,
     inDiscord: false,
     guest: false,
     practiceOnly: false,
     signIn: null,
+    // With browser sign-in since switched off, a reload says what is left.
+    signInAgain: signIn ?? (() => window.location.reload()),
+    noServer: guildId === null,
     signOut: () => {
       forgetWebSession();
       window.location.reload();
@@ -165,14 +191,14 @@ function signedInOnWeb(api: Api, player: PlayerProfile): Connection {
 }
 
 /** The session this browser kept, if the server still honours it. */
-async function resumeOnWeb(api: Api): Promise<Connection | null> {
+async function resumeOnWeb(api: Api, signIn: (() => void) | null): Promise<Connection | null> {
   const kept = readWebSession();
   if (!kept) return null;
   api.setToken(kept.token);
   try {
     // Any signed-in read would do; this is the cheapest there is.
     await api.preferences();
-    return signedInOnWeb(api, kept.player);
+    return signedInOnWeb(api, kept, signIn);
   } catch (error) {
     // Only a refusal signs anybody out. A server that is restarting says
     // nothing about the session, and is reported as what it is.
@@ -189,28 +215,6 @@ async function connectOnWeb(api: Api, config: ServerConfig, root: HTMLElement): 
   // is only readable there — so from any other address there is no sign-in to offer.
   const redirect =
     webSignIn !== null && new URL(webSignIn).origin === window.location.origin ? webSignIn : null;
-
-  let problem: string | null = null;
-  const returned = takeSignInReturn();
-  if (returned.kind === "failed") problem = returned.message;
-  if (returned.kind === "code") {
-    try {
-      const { token, player, expiresInMs = 0 } = await api.session({ code: returned.code, web: true });
-      api.setToken(token);
-      saveWebSession({ token, player, expiresInMs });
-      return signedInOnWeb(api, player);
-    } catch (error) {
-      console.error("[puzzle] could not finish signing in", error);
-      problem = error instanceof ApiError ? error.message : "Could not sign you in. Try again.";
-    }
-  } else {
-    const kept = await resumeOnWeb(api);
-    if (kept) return kept;
-  }
-
-  // A checkout with no Discord application: straight to the board, as ever.
-  if (redirect === null && guestPlay === "full") return connectAsGuest(api, false, null);
-
   const signIn =
     redirect === null
       ? null
@@ -222,6 +226,27 @@ async function connectOnWeb(api: Api, config: ServerConfig, root: HTMLElement): 
             window.alert("Signing in needs this site's storage, which your browser is blocking.");
           }
         };
+
+  let problem: string | null = null;
+  const returned = takeSignInReturn();
+  if (returned.kind === "failed") problem = returned.message;
+  if (returned.kind === "code") {
+    try {
+      const { token, player, expiresInMs = 0 } = await api.session({ code: returned.code, web: true });
+      api.setToken(token);
+      saveWebSession({ token, player, expiresInMs });
+      return signedInOnWeb(api, { token, player }, signIn);
+    } catch (error) {
+      console.error("[puzzle] could not finish signing in", error);
+      problem = error instanceof ApiError ? error.message : "Could not sign you in. Try again.";
+    }
+  } else {
+    const kept = await resumeOnWeb(api, signIn);
+    if (kept) return kept;
+  }
+
+  // A checkout with no Discord application: straight to the board, as ever.
+  if (redirect === null && guestPlay === "full") return connectAsGuest(api, false, null);
 
   return new Promise((connected) => {
     const show = (why: string | null): void =>
