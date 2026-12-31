@@ -262,10 +262,7 @@ export class App {
     // Straight onto a board. There was a chooser between the two — the same
     // three rows, one click deeper — and folding it into the front door is
     // half of what this screen is for.
-    onPick: (tier) => {
-      if (this.needsAccount("play today's puzzles")) return;
-      this.showDailyTier(tier);
-    },
+    onPick: (tier) => this.showDailyTier(tier),
     onRush: () => this.enterRush(),
     onDuel: () => {
       if (this.needsAccount("play 1v1")) return;
@@ -626,7 +623,7 @@ export class App {
     // and they want a row exactly as tall as the screen so the board beside the
     // day can scroll inside itself instead of stretching the page.
     this.showScreen({ full: true }, this.home.element);
-    if (!practiceOnly) void this.loadLeaderboard();
+    void this.loadLeaderboard();
   }
 
   /**
@@ -2097,7 +2094,7 @@ export class App {
     events: readonly InputEvent[],
     stillShowing: () => boolean,
   ): Promise<void> {
-    this.toast("Filing sheet…");
+    this.toast(this.connection.practiceOnly ? "Checking your solve…" : "Filing sheet…");
     // Whether the filing needed a retry, for the one sentence that would
     // otherwise misread one — see `presentFiling`.
     let retried = false;
@@ -2186,6 +2183,10 @@ export class App {
     this.presentVerdict(this.toShareFields(snapshot, response.run), response.run);
     this.leaderboard.update(response.leaderboard, this.connection.player.id);
     this.attachWalkthrough(puzzle, response.solution);
+    if (this.connection.practiceOnly) {
+      this.toast(this.connection.signIn ? "Not saved — sign in with Discord to keep your results" : "Not saved — guests' results are not kept");
+      return;
+    }
     if (response.discovery?.isNew) {
       // Only for a line nobody had. Saying "one of 4 known" to everybody else
       // would turn a discovery into a scoreboard nobody asked for, and would
@@ -2491,6 +2492,7 @@ export class App {
   }
 
   private async loadLeaderboard(): Promise<void> {
+    if (this.connection.practiceOnly) return;
     try {
       const { board, rush } = await this.connection.api.leaderboard();
       const self = this.connection.player.id;
@@ -2530,6 +2532,7 @@ export class App {
   }
 
   private toggleLeaderboard(): void {
+    if (this.needsAccount("see the leaderboard")) return;
     const showing = !this.leaderboard.element.hidden;
     this.leaderboard.setVisible(!showing);
     if (!showing) void this.loadLeaderboard();

@@ -7,7 +7,8 @@
  * every one of them shares a single identity — so anything a guest wrote would
  * be everybody's, and the first to solve a daily would have solved it for all.
  *
- * So a practice guest writes nothing, and reads nothing with a player in it.
+ * So a practice guest may play everything a single player can, today's puzzles
+ * included, and is told how each run went, but writes nothing, and reads nothing with a player in it.
  * The second half is the less obvious one: the boards and profiles carry
  * Discord ids and the names of players who chose "Hide me on
  * db.tetrisatuci.org". They were only ever readable by somebody signed in.
@@ -27,13 +28,14 @@ export const GUEST_REFUSAL = "Sign in with Discord to do that";
 const ALLOWED: readonly RegExp[] = [
   /^GET \/api\/(config|health|daily|archive|rush|prefs)$/,
   /^GET \/api\/archive\/\d+$/,
+  /^POST \/api\/daily\/run$/,
   /^POST \/api\/puzzles\/\d+\/clear$/,
   /^POST \/api\/rush\/(start|run)$/,
   /^POST \/api\/session$/,
 ];
 
 /**
- * Whether this session is a guest who may only practise.
+ * Whether this session is a guest whose play is not kept.
  *
  * Asked as "not full" rather than "is practice", so a guest token minted
  * before guest play was switched off does not come back with more than it had.

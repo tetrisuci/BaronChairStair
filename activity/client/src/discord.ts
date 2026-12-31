@@ -38,8 +38,8 @@ export interface Connection {
   readonly inDiscord: boolean;
   readonly guest: boolean;
   /**
-   * A guest on the open web, who may play the archive and practice rush and
-   * nothing else. The server is what enforces it (`server/guest.ts`); this is
+   * A guest on the open web, who may play the day's puzzles, the archive and
+   * practice rush, with no result kept. The server is what enforces it (`server/guest.ts`); this is
    * so the page can say so first. A local checkout's guest is not one.
    */
   readonly practiceOnly: boolean;

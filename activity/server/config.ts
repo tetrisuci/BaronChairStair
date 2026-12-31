@@ -55,8 +55,8 @@ const hasDiscordCredentials = Boolean(
  * Discord credentials are configured, which is the one thing every real
  * deployment has and no local checkout does.
  *
- * `practice` is for the open web: the archive and practice rush, with nothing
- * saved and no player's name shown (`server/guest.ts`). It is the most that
+ * `practice` is for the open web: the day's puzzles, the archive and practice
+ * rush, with nothing saved and no player's name shown (`server/guest.ts`). It is the most that
  * `ALLOW_GUEST_PLAY` can turn on in production, and only when asked for.
  * `ALLOW_GUEST_PLAY=practice` gives the same thing anywhere, to try it locally.
  */

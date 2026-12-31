@@ -16,7 +16,9 @@ import {
   saveWebSession,
   takeSignInReturn,
 } from "../client/src/web-sign-in";
-import { boot, FakeSocket, internals, settle, usePage } from "./live-client";
+import { Api } from "../client/src/api";
+import { SettingsStore } from "../client/src/settings";
+import { boot, FakeSocket, filedBody, finishEasy, internals, reply, settle, usePage } from "./live-client";
 
 usePage();
 
@@ -158,11 +160,33 @@ describe("the app, for a guest", () => {
     expect(pressed).toBe(1);
   });
 
-  test("is told to sign in rather than put on a board it cannot file", async () => {
-    const { app, root, toasts } = await guest();
+  test("plays one of today's, sees the result, and is told it is not saved", async () => {
+    const booted = await boot(
+      (request) => (request.path === "/api/daily/run" ? reply(200, filedBody()) : reply(404, {})),
+      { connection: { guest: true, practiceOnly: true, signIn: () => {} } },
+    );
+    const { app, root, sent, toasts } = booted;
     root.querySelector<HTMLButtonElement>(".home__today button")!.click();
-    expect(toasts.at(-1)).toContain("Sign in with Discord");
-    expect(internals(app).run).toBeNull();
+    expect(internals(app).run).not.toBeNull();
+    await finishEasy(booted);
+    expect(toasts.at(-1)).toContain("Not saved");
+    // Solved for the rest of this visit, and no board asked for on the way.
+    internals(app).showHome();
+    await settle();
+    expect(root.querySelector(".home__today")!.textContent).toContain("Solved");
+    expect(sent.some((request) => request.path.includes("leaderboard"))).toBe(false);
+  });
+
+  test("keeps its settings after the tab is closed, and sends them nowhere", async () => {
+    const asked: string[] = [];
+    const api = new Api("", { fetch: async (url) => (asked.push(url), reply(200, {})) });
+    const before = await SettingsStore.load(api, "guest", { sync: false });
+    before.update({ handling: { ...before.value.handling, das: 87 } });
+    // A new page has nothing but `localStorage` to go on.
+    const after = await SettingsStore.load(api, "guest", { sync: false });
+    expect(after.value.handling.das).toBe(87);
+    await Bun.sleep(900);
+    expect(asked).toEqual([]);
   });
 
   test("and does not open a duel", async () => {
