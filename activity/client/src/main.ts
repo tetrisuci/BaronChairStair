@@ -14,8 +14,10 @@ async function boot(): Promise<void> {
   if (!root) throw new Error("Missing #sheet mount point");
 
   try {
-    const connection = await connect();
-    const settings = await SettingsStore.load(connection.api, connection.player.id);
+    const connection = await connect(root);
+    const settings = await SettingsStore.load(connection.api, connection.player.id, {
+      sync: !connection.practiceOnly,
+    });
     await new App(root, connection, settings).start();
   } catch (error) {
     console.error("[puzzle] failed to start", error);

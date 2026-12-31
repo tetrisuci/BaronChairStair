@@ -239,6 +239,30 @@ address. ...
 If you see that line and there *is* a proxy in front, set it and restart. If
 there is no proxy, the warning is the correct state and you can ignore it.
 
+### Turning browser play on
+
+The activity's address shows "played inside Discord" to a browser until its `.env`
+(`shared/activity.env` on a box migrated to releases) says otherwise. Two settings,
+independent of each other; the README's *Signing in from a browser* says what each
+one gives a player.
+
+1. **Deploy the new client and server first.** The old ones do not know the settings.
+2. For sign-in, open the application in the Discord developer portal, *OAuth2 →
+   Redirects*, and **replace** the one URI there with `https://<this host>/`. Do not
+   add a second: with two, signing in inside Discord fails for everybody. Note the
+   old value; putting it back is the way to undo this.
+3. Set `WEB_SIGN_IN_REDIRECT=https://<this host>/`, the same string. For guests, set
+   `ALLOW_GUEST_PLAY=true`.
+4. Restart the game. A redirect with a path or no trailing slash stops it at start-up,
+   naming the setting.
+
+```sh
+curl -s https://<this host>/api/config    # "guestPlay":"practice","webSignIn":"https://<this host>/"
+```
+
+Then sign in once from a browser **and once from inside Discord**: the second is the
+one step 2 can break.
+
 ### Turning the review tool on
 
 The review routes answer `404` until a secret exists, so this step is optional

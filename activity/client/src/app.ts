@@ -79,6 +79,7 @@ import { createSettingsDialog } from "./ui/settings-dialog";
 import { createSiteVisibilityRow } from "./ui/site-visibility-row";
 import type { ShareFields } from "./ui/share";
 import { createUpdateNotice, type UpdateNotice } from "./ui/update-chip";
+import { guestPanel } from "./ui/welcome";
 
 /** A puzzle on the table, and whether playing it counts; see `App.sheet`. */
 type Sheet = ScoredSheet | PracticeSheet;
@@ -261,9 +262,15 @@ export class App {
     // Straight onto a board. There was a chooser between the two — the same
     // three rows, one click deeper — and folding it into the front door is
     // half of what this screen is for.
-    onPick: (tier) => this.showDailyTier(tier),
+    onPick: (tier) => {
+      if (this.needsAccount("play today's puzzles")) return;
+      this.showDailyTier(tier);
+    },
     onRush: () => this.enterRush(),
-    onDuel: () => this.enterDuel(),
+    onDuel: () => {
+      if (this.needsAccount("play 1v1")) return;
+      this.enterDuel();
+    },
     onExplore: () => this.enterExplorer(),
     onBuild: () => this.enterBuilder(),
   });
@@ -390,6 +397,7 @@ export class App {
 
     this.settingsDialog = createSettingsDialog({
       input: this.input,
+      guest: connection.practiceOnly,
       onChange: (patch) => {
         this.settings.update(patch);
         if (patch.keybinds) this.input.setKeybinds(patch.keybinds);
@@ -424,6 +432,7 @@ export class App {
         onBack: () => this.leaveRush(),
       },
       this.skipKeyName(),
+      connection.practiceOnly,
     );
     this.rushResult = createRushResultCard(
       () => void this.beginRush(this.rushPractice),
@@ -444,7 +453,9 @@ export class App {
       { puzzles: this.explorer.element, alternates: this.alternates.element },
       (tab) => {
         this.solutionRequest += 1;
-        if (tab === "alternates") void this.loadAlternates();
+        if (tab !== "alternates") return;
+        if (this.needsAccount("see other players' solutions")) this.alternates.failed();
+        else void this.loadAlternates();
       },
     );
 
@@ -549,6 +560,20 @@ export class App {
   }
 
   /**
+   * Whether this needs a Discord account and there is none, saying so if not.
+   *
+   * The server refuses a guest anyway; asked first so that a press gets a
+   * sentence about what to do rather than an empty screen and an error.
+   */
+  private needsAccount(what: string): boolean {
+    if (!this.connection.practiceOnly) return false;
+    this.toast(
+      this.connection.signIn ? `Sign in with Discord to ${what}` : `Open the activity in Discord to ${what}`,
+    );
+    return true;
+  }
+
+  /**
    * The prologue every screen shares.
    *
    * Each `enter*`/`show*` used to hand-roll these four lines, and two of the
@@ -590,13 +615,18 @@ export class App {
       // its side of the wire.
       this.startedToday(),
     );
-    this.home.mountBoard(this.dailyBoard.element, this.discoveryBoard.element);
-    void this.loadDiscoveries();
+    const { practiceOnly, signIn } = this.connection;
+    if (practiceOnly) {
+      this.home.mountBoard(guestPanel(signIn));
+    } else {
+      this.home.mountBoard(this.dailyBoard.element, this.discoveryBoard.element);
+      void this.loadDiscoveries();
+    }
     // `full` rather than `wide`+`fill`: two columns want the deck's whole width,
     // and they want a row exactly as tall as the screen so the board beside the
     // day can scroll inside itself instead of stretching the page.
     this.showScreen({ full: true }, this.home.element);
-    void this.loadLeaderboard();
+    if (!practiceOnly) void this.loadLeaderboard();
   }
 
   /**
@@ -810,6 +840,7 @@ export class App {
   }
 
   private async openSolutions(id: number): Promise<void> {
+    if (this.needsAccount("see other players' solutions")) return;
     const request = ++this.solutionRequest;
     const loaded = await this.loadSolutions(id, request);
     if (!loaded || request !== this.solutionRequest) return;
@@ -1644,9 +1675,14 @@ export class App {
       best: this.rushState?.best ?? 0,
       playedToday: this.rushState?.run ?? null,
     });
-    this.showScreen({}, this.rushIntro.element, this.rushBoard.element, this.rushRecords.element);
+    this.showScreen({}, this.rushIntro.element, ...this.rushBoards());
     void this.loadRushRecords();
     void this.loadRushState();
+  }
+
+  /** The boards under a rush card: none for a guest, who may not read them. */
+  private rushBoards(): HTMLElement[] {
+    return this.connection.practiceOnly ? [] : [this.rushBoard.element, this.rushRecords.element];
   }
 
   private async loadRushState(): Promise<void> {
@@ -1804,7 +1840,7 @@ export class App {
         this.rush?.dispose();
         this.rush = null;
         this.rushTicket = null;
-        this.showScreen({}, this.rushResult.element, this.rushBoard.element, this.rushRecords.element);
+        this.showScreen({}, this.rushResult.element, ...this.rushBoards());
       }
       void this.loadRushRecords();
     }
@@ -1844,14 +1880,17 @@ export class App {
         on: { click: () => this.showHome() },
       }),
     );
-    this.masthead.mountControl(
-      el("button", {
-        class: "btn",
-        text: "Leaderboards",
-        title: "Every leaderboard, and whose name is on them",
-        on: { click: () => void this.enterLeaderboards() },
-      }),
-    );
+    const { practiceOnly, signIn, signOut } = this.connection;
+    if (!practiceOnly) {
+      this.masthead.mountControl(
+        el("button", {
+          class: "btn",
+          text: "Leaderboards",
+          title: "Every leaderboard, and whose name is on them",
+          on: { click: () => void this.enterLeaderboards() },
+        }),
+      );
+    }
     this.masthead.mountControl(
       el("button", {
         class: "btn",
@@ -1876,6 +1915,25 @@ export class App {
         on: { click: () => this.openSettings() },
       }),
     );
+    if (signOut) {
+      this.masthead.mountControl(
+        el("button", {
+          class: "btn",
+          text: "Sign out",
+          title: "Forget this sign-in on this browser",
+          on: { click: signOut },
+        }),
+      );
+    }
+    // A guest has no record to open, so the corner holds the way to get one.
+    if (practiceOnly) {
+      if (signIn) {
+        this.masthead.mountControl(
+          el("button", { class: "btn btn--primary", text: "Sign in", title: "Sign in with Discord", on: { click: signIn } }),
+        );
+      }
+      return;
+    }
     // Your own face, not the word "Profile". It is the one control here that is
     // about *you* rather than about a place, and every app the players already
     // use puts the account behind a portrait in exactly this corner. It keeps a
@@ -2423,6 +2481,7 @@ export class App {
 
   /** The all-time board. Its own call: it does not change when a day does. */
   private async loadRushRecords(): Promise<void> {
+    if (this.connection.practiceOnly) return;
     try {
       const { entries, scope } = await this.connection.api.rushRecords(this.rushScope);
       this.rushRecords.update(entries, scope, this.connection.player.id);

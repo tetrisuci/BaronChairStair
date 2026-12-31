@@ -14,6 +14,7 @@ import { HTTPException } from "hono/http-exception";
 import {
   decodeBoard,
   ENGINE_ROWS,
+  COMMUNITY_ID_BASE,
   pieceBudget,
   type Puzzle,
   toListing,
@@ -64,6 +65,7 @@ import {
   requireSession,
   type Variables,
 } from "./http";
+import { guestGate, isPracticeGuest } from "./guest";
 import { registerReviewRoutes } from "./review-routes";
 import { registerPublicRoutes, PUBLIC_PREFIX } from "./public-routes";
 import { registerStaticRoutes } from "./static-routes";
@@ -280,6 +282,9 @@ app.use("/api/*", async (c, next) => {
   return gameLimit(c, next);
 });
 
+// After the limiters, so being refused still costs a caller its budget.
+app.use("/api/*", guestGate);
+
 app.onError(apiError);
 
 // ── Auth ─────────────────────────────────────────────────────────────────────
@@ -287,7 +292,8 @@ app.onError(apiError);
 app.get("/api/config", (c) =>
   c.json({
     clientId: config.discord.clientId,
-    allowGuestPlay: config.allowGuestPlay,
+    guestPlay: config.guestPlay,
+    webSignIn: config.webSignInRedirect,
     // The build this server hands out, for an open page to compare with its own.
     buildId: lifecycle.servedBuildId,
   }),
@@ -297,17 +303,22 @@ app.get("/api/config", (c) =>
 app.get("/api/health", (c) => c.json(lifecycle.health()));
 
 /**
- * Trades the embedded SDK's authorization code for a session.
+ * Trades an authorization code for a session.
  *
- * In development, a request with no code gets a local guest identity so the
- * activity can be played outside Discord.
+ * Two kinds of code arrive. The embedded SDK's comes with the server the
+ * activity was opened in. A browser's (`web`) comes with none, so it is given
+ * the server this player last filed from — confirmed with Discord exactly as a
+ * claim is — because a run belongs to one server for good, and one filed from a
+ * browser would otherwise be missing from the club's own board and recap.
+ *
+ * A request with no code gets the guest identity, where guest play is on.
  */
 app.post("/api/session", async (c) => {
   const body = await readJsonBody(c);
   const guildId = typeof body.guildId === "string" && body.guildId ? body.guildId : null;
 
   if (typeof body.code !== "string" || body.code === "") {
-    if (!config.allowGuestPlay) throw new AuthError("An authorization code is required");
+    if (config.guestPlay === "off") throw new AuthError("An authorization code is required");
     // Every guest is the same player, so a guild claim from one would let
     // anyone write to any leaderboard under a shared identity. Guests are
     // global-only.
@@ -316,14 +327,26 @@ app.post("/api/session", async (c) => {
     return c.json({ token, player, guest: true });
   }
 
-  const { accessToken, player } = await exchangeCode(String(body.code));
+  const web = body.web === true;
+  if (web && config.webSignInRedirect === null) {
+    throw new AuthError("Signing in from a browser is not set up on this server", 400);
+  }
+  const { accessToken, player } = await exchangeCode(body.code, web ? config.webSignInRedirect : null);
   store.upsertPlayer(player);
-  const guild = await verifyGuild(accessToken, guildId);
+  const guild = await verifyGuild(accessToken, web ? store.lastGuildOf(player.id) : guildId);
   // The server's name, for db.tetrisatuci.org. Never blocks the sign-in, and
   // never reaches the session, which still carries the id alone.
   recordSignInGuild(store.siteIdentity, guild);
   const { token } = await mintSession(player, guild?.id ?? null);
-  return c.json({ token, player, accessToken, guest: false });
+  // The SDK has to be handed the access token back. A browser has no use for
+  // it, so it is never sent one to lose. It keeps the session across reloads
+  // instead, so it is told how long that is good for.
+  return c.json({
+    token,
+    player,
+    ...(web ? { expiresInMs: config.sessionTtlMs } : { accessToken }),
+    guest: false,
+  });
 });
 
 // ── Daily puzzle ─────────────────────────────────────────────────────────────
@@ -915,6 +938,17 @@ function maySeeSolution(session: Session, puzzleId: number): boolean {
   return run?.solved === true && run.puzzleId === puzzleId;
 }
 
+/**
+ * Whether a puzzle is kept from this reader because of who wrote it.
+ *
+ * A player-written puzzle carries its author's Discord display name, and
+ * putting those on the open web is the owner's decision, made for the site by
+ * `PUBLISH_COMMUNITY_PUZZLES`. A guest is the open web.
+ */
+function withheld(session: Session, puzzleId: number): boolean {
+  return puzzleId >= COMMUNITY_ID_BASE && isPracticeGuest(session);
+}
+
 app.get("/api/archive", requireSession, (c) => {
   const today = archive.currentDay();
   const session = c.get("session");
@@ -923,7 +957,7 @@ app.get("/api/archive", requireSession, (c) => {
   // right — it told an unsolved player how many answers a puzzle has, which
   // `app.ts` already refuses to do in a toast.
   return c.json({
-    puzzles: archive.puzzles.map(toListing),
+    puzzles: archive.puzzles.filter((puzzle) => !withheld(session, puzzle.id)).map(toListing),
     today,
     cleared: [...store.clearedPuzzleIds(session.player.id)],
   });
@@ -1008,7 +1042,7 @@ app.get("/api/alternates", requireSession, (c) => {
 app.post("/api/puzzles/:id/clear", requireSession, async (c) => {
   const session = c.get("session");
   const puzzle = archive.get(Number.parseInt(c.req.param("id") ?? "", 10));
-  if (!puzzle) throw new HTTPException(404, { message: "No such puzzle" });
+  if (!puzzle || withheld(session, puzzle.id)) throw new HTTPException(404, { message: "No such puzzle" });
   // `maySeeSolution`, not "is it one of today's": a player who has solved this
   // tier today replays it from the verdict card, and a line found that way is
   // one this route must file. The gate still refuses everybody else, and a
@@ -1034,7 +1068,9 @@ app.post("/api/puzzles/:id/clear", requireSession, async (c) => {
     events,
   );
   const solved = solvedUnderPolicy(verified.attack, verified.clears, puzzle, "daily");
-  if (solved) {
+  // A practice guest is told how it went and nothing is kept: see `guest.ts`.
+  const kept = !isPracticeGuest(session);
+  if (solved && kept) {
     store.recordClear({
       // Upserted first, as the daily route does: `puzzle_clears` references
       // `players`, and a session whose player has no row yet — the guest, in
@@ -1052,10 +1088,12 @@ app.post("/api/puzzles/:id/clear", requireSession, async (c) => {
   // here". This route used to skip it, so only lines played on the day a puzzle
   // was dealt ever reached the menu. `recordDiscovery` decides what is worth
   // filing, and catches its own failures so a solve is never lost to one.
-  recordDiscovery(store, puzzle, verified, events, handling, {
-    playerId: session.player.id,
-    guildId: session.guildId,
-  });
+  if (kept) {
+    recordDiscovery(store, puzzle, verified, events, handling, {
+      playerId: session.player.id,
+      guildId: session.guildId,
+    });
+  }
   // The verdict goes back so the client can stop asking. It is not a score.
   //
   // And the answer, but only on a solve. The sheet was fetched when this player
@@ -1110,8 +1148,10 @@ app.get("/api/puzzles/:id/history", requireSession, (c) => {
 
 app.get("/api/archive/:id", requireSession, (c) => {
   const puzzle = archive.get(Number.parseInt(c.req.param("id") ?? "", 10));
-  if (!puzzle) throw new HTTPException(404, { message: "No such puzzle" });
   const session = c.get("session");
+  if (!puzzle || withheld(session, puzzle.id)) {
+    throw new HTTPException(404, { message: "No such puzzle" });
+  }
   // Both gates, the same pair the gallery route composes and for the same two
   // reasons. `maySeeSolution` is about *today*: a puzzle being dealt as a tier
   // stays shut until this player has filed it. `hasCleared` is about ever.
@@ -1241,8 +1281,16 @@ function parseRushSegments(input: unknown, limit: number): RushSegment[] {
  * window scored an in-flight run against a different set of forty puzzles and
  * reported the result as if nothing had happened.
  */
-function sequenceFor(ticket: RushTicket) {
-  return rushSequence(schedule.rushPoolFor(ticket.day), ticket.seed);
+function sequenceFor(ticket: RushTicket, session: Session) {
+  // The same filter at both ends of a rush, so the forty handed out are the
+  // forty scored.
+  const pool = schedule.rushPoolFor(ticket.day).filter((puzzle) => !withheld(session, puzzle.id));
+  return rushSequence(pool, ticket.seed);
+}
+
+/** The rush board as this reader may see it: a guest is shown nobody's name. */
+function rushBoardFor(session: Session, day: number, guildId: string | null) {
+  return isPracticeGuest(session) ? [] : store.rushLeaderboard(day, guildId, LEADERBOARD_SIZE);
 }
 
 app.get("/api/rush", requireSession, (c) => {
@@ -1255,7 +1303,7 @@ app.get("/api/rush", requireSession, (c) => {
     skips: RUSH_SKIPS,
     run: store.rushRunFor(day, session.player.id),
     best: store.bestRush(session.player.id),
-    leaderboard: store.rushLeaderboard(day, session.guildId, LEADERBOARD_SIZE),
+    leaderboard: rushBoardFor(session, day, session.guildId),
   });
 });
 
@@ -1270,7 +1318,9 @@ app.post("/api/rush/start", requireSession, async (c) => {
   const session = c.get("session");
   const { day } = schedule.today();
   const body = await readJsonBody(c);
-  const practice = body.practice === true;
+  // Always practice for a guest, whatever was asked: the day's own sequence is
+  // the one everybody is ranked on.
+  const practice = body.practice === true || isPracticeGuest(session);
 
   // The daily rush can be played as often as you like. Only the first one of
   // the day is filed, and a replay keeps the day's own sequence rather than
@@ -1312,7 +1362,7 @@ app.post("/api/rush/start", requireSession, async (c) => {
     day,
     durationMs: RUSH_DURATION_MS,
     skips: RUSH_SKIPS,
-    puzzles: sequenceFor(ticket).map((puzzle) => archive.prompt(puzzle, enforcingGoals())),
+    puzzles: sequenceFor(ticket, session).map((puzzle) => archive.prompt(puzzle, enforcingGoals())),
   });
 });
 
@@ -1341,7 +1391,7 @@ app.post("/api/rush/run", requireSession, async (c) => {
   }
 
   const handling = sanitizeHandling(body.handling);
-  const puzzles = sequenceFor(ticket);
+  const puzzles = sequenceFor(ticket, session);
   const segments = parseRushSegments(body.segments, puzzles.length);
 
   const results = segments.map((segment, index) => {
@@ -1396,7 +1446,7 @@ app.post("/api/rush/run", requireSession, async (c) => {
   // shape for its own board and no use at all for this question — and a rush is
   // where most players meet most of the archive.
   results.forEach((segment, index) => {
-    if (!segment.solved) return;
+    if (!segment.solved || isPracticeGuest(session)) return;
     const puzzle = puzzles[index];
     if (puzzle) {
       store.recordClear({
@@ -1442,7 +1492,7 @@ app.post("/api/rush/run", requireSession, async (c) => {
       run: { day: ticket.day, player: session.player, createdAt: Date.now(), ...result },
       isFirst: false,
       best: store.bestRush(session.player.id),
-      leaderboard: store.rushLeaderboard(archive.currentDay(), session.guildId, LEADERBOARD_SIZE),
+      leaderboard: rushBoardFor(session, archive.currentDay(), session.guildId),
     });
   }
 
@@ -1587,7 +1637,8 @@ console.log(
     (community.length > 0 ? ` (${community.length} from players)` : "") +
     `, resetting at midnight ${config.timeZone}, ` +
     `listening on :${config.port}` +
-    (config.allowGuestPlay ? " (guest play enabled)" : ""),
+    (config.guestPlay === "off" ? "" : ` (guest play: ${config.guestPlay})`) +
+    (config.webSignInRedirect === null ? "" : " (browser sign-in on)"),
 );
 
 // Loud, because the failure it warns about is the quiet one. Behind a proxy

@@ -247,7 +247,11 @@ export interface Booted {
 
 export async function boot(
   route: Route = () => reply(404, {}),
-  { clientBuild = "dev", serverBuild = null as string | null } = {},
+  {
+    clientBuild = "dev",
+    serverBuild = null as string | null,
+    connection: given = {} as Partial<Connection>,
+  } = {},
 ): Promise<Booted> {
   const sent: Request[] = [];
   const network = async (url: string, init: RequestInit): Promise<Response> => {
@@ -273,7 +277,11 @@ export async function boot(
     guildId: null,
     inDiscord: false,
     guest: false,
+    practiceOnly: false,
+    signIn: null,
+    signOut: null,
     openLink: () => undefined,
+    ...given,
   };
   const app = new App(root, connection, settings, clientBuild);
   running.push(app);

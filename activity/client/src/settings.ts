@@ -97,6 +97,7 @@ export class SettingsStore {
     private readonly api: Api,
     private readonly key: string,
     initial: Settings,
+    private readonly mirrored: boolean,
   ) {
     this.current = initial;
   }
@@ -107,12 +108,18 @@ export class SettingsStore {
    * Local wins outright when it exists: the two carry no timestamp, so there is
    * no way to tell which is newer, and the copy on this machine is the one the
    * player last touched here.
+   *
+   * @param options.sync false for a guest, whom the server keeps nothing for.
    */
-  static async load(api: Api, playerId: string): Promise<SettingsStore> {
+  static async load(
+    api: Api,
+    playerId: string,
+    { sync = true }: { readonly sync?: boolean } = {},
+  ): Promise<SettingsStore> {
     const key = storageKey(playerId);
     const local = readLocal(key);
-    const store = new SettingsStore(api, key, local ?? DEFAULT_SETTINGS);
-    if (!local) {
+    const store = new SettingsStore(api, key, local ?? DEFAULT_SETTINGS, sync);
+    if (!local && sync) {
       try {
         const { preferences } = await api.preferences();
         const stored = preferences as StoredSettings | null;
@@ -147,7 +154,7 @@ export class SettingsStore {
     this.current = next;
     writeLocal(this.key, next);
     for (const listener of this.listeners) listener(next);
-    if (sync) this.scheduleSync();
+    if (sync && this.mirrored) this.scheduleSync();
   }
 
   private scheduleSync(): void {

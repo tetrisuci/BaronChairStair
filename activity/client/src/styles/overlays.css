@@ -434,6 +434,21 @@
 
 .fatal__detail { margin: 0; font-size: 13px; color: var(--ink-soft); max-width: 44ch; }
 
+/* ── Welcome ──────────────────────────────────────────────────────────────── */
+
+/* The browser's first screen: one card in the middle of the ruled ground. */
+.welcome {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  padding: 20px;
+}
+
+.welcome__card { max-width: 400px; gap: 12px; }
+.welcome__text { margin: 0; font-size: 14px; line-height: 1.5; }
+.welcome__problem { margin: 0; font-size: 13px; color: var(--warn); }
+
 /* ── Replay ───────────────────────────────────────────────────────────────── */
 
 /*

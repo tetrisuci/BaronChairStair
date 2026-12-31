@@ -45,6 +45,7 @@ import { playerPrompt, solvedUnderPolicy } from "./solve-verdict";
 type DuelServer = Server<SocketData>;
 import type { PlayerProfile } from "./db";
 import { type Session, readSession } from "./auth";
+import { GUEST_REFUSAL, isPracticeGuest } from "./guest";
 import { type GoingAway, sendAway } from "./going-away";
 import {
   DUEL_CLAIM_GRACE_MS,
@@ -1057,6 +1058,12 @@ export async function openDuelSocket(
     session = await readSession(url.searchParams.get("token") ?? undefined);
   } catch {
     return Response.json({ error: "Not signed in" }, { status: 401 });
+  }
+  // The upgrade is answered before Hono, so the gate every other route stands
+  // behind never sees it. Every guest is one player here, and a player has one
+  // socket: a second guest would close the first one's match.
+  if (isPracticeGuest(session)) {
+    return Response.json({ error: GUEST_REFUSAL }, { status: 403 });
   }
   const data: SocketData = {
     session,

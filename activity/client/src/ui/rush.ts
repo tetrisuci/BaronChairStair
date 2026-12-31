@@ -174,12 +174,17 @@ export interface RushIntro {
   setBusy(busy: boolean): void;
 }
 
-export function createRushIntro(callbacks: RushIntroCallbacks, skipKeyName: string): RushIntro {
+/** @param practiceOnly a guest, who is not offered the run that counts. */
+export function createRushIntro(
+  callbacks: RushIntroCallbacks,
+  skipKeyName: string,
+  practiceOnly = false,
+): RushIntro {
   const blurb = el("p", { class: "rush__blurb", text: "" });
   const already = el("p", { class: "note", text: "" });
   already.hidden = true;
   const ranked = el("button", { class: "btn btn--primary", text: "Start today's rush" });
-  const practice = el("button", { class: "btn", text: "Practice" });
+  const practice = el("button", { class: practiceOnly ? "btn btn--primary" : "btn", text: "Practice" });
   const back = el("button", { class: "btn btn--small", text: "Back to the daily" });
 
   ranked.addEventListener("click", () => callbacks.onStart(false));
@@ -191,7 +196,7 @@ export function createRushIntro(callbacks: RushIntroCallbacks, skipKeyName: stri
     {},
     blurb,
     already,
-    el("div", { class: "btnrow" }, ranked, practice),
+    el("div", { class: "btnrow" }, practiceOnly ? null : ranked, practice),
     el("div", { class: "btnrow" }, back),
   );
 
@@ -206,7 +211,8 @@ export function createRushIntro(callbacks: RushIntroCallbacks, skipKeyName: stri
       blurb.textContent =
         `${minutes} minutes, as many puzzles as you can. A dead board just starts the ` +
         `same puzzle over, so the only way past one you cannot crack is ${skips} skips — ` +
-        `press ${skipKeyName}. Everyone gets today's order.`;
+        `press ${skipKeyName}. ` +
+        (practiceOnly ? "Every practice run deals its own order." : "Everyone gets today's order.");
       already.hidden = playedToday === null;
       if (playedToday) {
         // The button stays live. Today's rush can be played as often as you
