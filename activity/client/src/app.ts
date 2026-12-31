@@ -1428,7 +1428,10 @@ export class App {
           this.renderer.draw(view);
           this.hud.update(run);
         },
-        onLobbies: (open) => this.duelIntro.setLobbies(open),
+        onLobbies: (open) => {
+          const noServer = this.connection.inDiscord ? "discord" : "browser";
+          this.duelIntro.setLobbies(open, this.duel?.inServer === false ? noServer : null);
+        },
         onState: (duel) => {
           // A finished match's frame only ever follows its `matchOver`, so
           // one arriving with no result on screen is about a match the

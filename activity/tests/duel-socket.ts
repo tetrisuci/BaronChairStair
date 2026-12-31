@@ -40,10 +40,12 @@ export async function openDuelSocket(url: string, label: string): Promise<DuelSo
   const socket = new WebSocket(url);
   const received: DuelEvent[] = [];
   const unread: DuelEvent[] = [];
+  const waiting: (() => void)[] = [];
   socket.addEventListener("message", (message) => {
     const event = JSON.parse(String(message.data)) as DuelEvent;
     received.push(event);
     unread.push(event);
+    for (const wake of waiting.splice(0)) wake();
   });
   const closed = new Promise<Closed>((resolve) =>
     socket.addEventListener("close", (event) => resolve({ code: event.code, reason: event.reason }), {
@@ -61,7 +63,9 @@ export async function openDuelSocket(url: string, label: string): Promise<DuelSo
     const deadline = Date.now() + FRAME_TIMEOUT_MS;
     while (!unread.some((event) => event.type === type)) {
       if (Date.now() > deadline) throw new Error(`${label} waited ${FRAME_TIMEOUT_MS}ms for a "${type}" frame`);
-      await Bun.sleep(POLL_MS);
+      // Woken by the next frame as well as by the clock, because a suite that
+      // has faked the clock would otherwise never look again.
+      await Promise.race([Bun.sleep(POLL_MS), new Promise<void>((wake) => waiting.push(wake))]);
     }
     const index = unread.findIndex((event) => event.type === type);
     return unread.splice(index, 1)[0] as Extract<DuelEvent, { type: T }>;

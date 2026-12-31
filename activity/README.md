@@ -505,8 +505,15 @@ the site were taken off again.
 
 Two players in the same server, over a WebSocket. Puzzle duels are best of N on
 one shared puzzle a round, first valid claim taking it and the clock expiring
-as a draw; rush duels are one clock and one shared stack walked independently,
-most solved winning.
+as a draw; when the rounds run out before anybody has a majority, the higher
+score wins the match and only level scores draw it. Rush duels are one clock and
+one shared stack walked independently, most solved winning.
+
+The list of open rooms is kept current: everybody looking for a room is sent it
+again when one opens, fills, changes its rules or closes. A session with no
+server — a browser sign-in by somebody who has never filed a daily or a ranked
+rush from Discord — cannot see the club's rooms, and the 1v1 screen says so and
+how to fix it. Such players share a list with each other only.
 
 The room's rules belong to the host, and only while it is still a room. Mode,
 best-of count, clock and a difficulty band are set in the lobby with the guest
