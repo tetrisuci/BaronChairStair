@@ -146,7 +146,7 @@ describe("a daily solve that could not be sent", () => {
       return request.path === "/api/daily/run" ? reply(409, { error: "That day is over" }) : reply(404, {});
     });
     await settle();
-    expect(after.toasts).toContain("That day is over, so your easy solve was not saved");
+    expect(after.toasts).toContain("That day is over, so your easy solve can no longer be sent");
     expect(waiting()).toEqual([]);
   });
 

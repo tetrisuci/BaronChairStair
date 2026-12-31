@@ -568,7 +568,7 @@ export function registerReviewRoutes(app: AppRouter, deps: ReviewDependencies): 
   });
 
   /**
-   * Turns one down, with the reason the author will read.
+   * Turns one down, with the reason kept on file for whoever tells the author.
    *
    * No replay. A submission whose stored solve does not match its stored board
    * is exactly the kind this route exists for, and demanding it verify first

@@ -250,7 +250,7 @@ export class App {
   private readonly duelIntro;
   private readonly duelLobby;
   private readonly duelResult;
-  private readonly duelPanel = createDuelPanel();
+  private readonly duelPanel = createDuelPanel(() => this.skipPuzzle());
   private duel: DuelClient | null = null;
   private duelState: import("@shared/duel").DuelView | null = null;
   /** The puzzle of the round being played, kept so its reveal can be mounted. */
@@ -1614,7 +1614,8 @@ export class App {
           else if (duel.phase === "over") this.showRematchState(duel);
         },
         onRound: (_round, puzzle, endsAt, duel) => this.beginDuelRound(puzzle, endsAt, duel),
-        onRushPuzzle: (puzzle, endsAt, _solved, _skips, duel) => {
+        onRushPuzzle: (puzzle, endsAt, _solved, skips, duel) => {
+          this.duelPanel.setSkips(puzzle ? skips : 0);
           if (puzzle) this.beginDuelRound(puzzle, endsAt, duel);
           else this.duelPanel.say("Stack cleared — wait for the clock.");
         },
@@ -2436,7 +2437,7 @@ export class App {
       }
     }
     if (over.length > 0) {
-      this.toast(`That day is over, so your ${over.join(" and ")} solve was not saved`, LONG_TOAST_MS);
+      this.toast(`That day is over, so your ${over.join(" and ")} solve can no longer be sent`, LONG_TOAST_MS);
     } else if (filed.length > 0) {
       this.toast(
         this.connection.practiceOnly ? this.guestResultNote() : `Filed your ${filed.join(" and ")} puzzle`,

@@ -131,9 +131,9 @@ export interface Acceptance {
 /**
  * What an officer says when they turn one down.
  *
- * The note is not optional here where it is on an acceptance. A rejection is
- * the only thing the author ever hears back, and "no" with no reason is the one
- * outcome nobody can do anything with.
+ * The note is not optional here where it is on an acceptance. Nothing shows it to
+ * the author, so it is what whoever tells them has to go on, and "no" with no
+ * reason is the one outcome nobody can do anything with.
  */
 export interface Rejection {
   readonly reviewedBy: string;

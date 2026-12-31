@@ -492,6 +492,20 @@ describe("who shares a rate limit", () => {
     expect((await call("POST", "/api/daily/run", { address, token, body: emptyRun(day) })).status).toBe(200);
   });
 
+  test("nor can they by going round every route that replays, signed in as a guest or as nobody", async () => {
+    const day = await today();
+    const address = "198.51.100.8";
+    const token = await guestToken();
+    for (let i = 0; i < 40; i++) {
+      await call("POST", "/api/daily/run", { address, token, body: emptyRun(day) });
+      await call("POST", "/api/puzzles/1/clear", { address, body: {} });
+      await call("POST", "/api/rush/run", { address, body: {} });
+    }
+    expect((await call("POST", "/api/puzzles/1/clear", { address, token, body: { events: [] } })).status).toBe(429);
+    const player = await playerToken("roommate-of-a-flood");
+    expect((await call("POST", "/api/daily/run", { address, token: player, body: emptyRun(day) })).status).toBe(200);
+  });
+
   test("a session nobody signed is no player, whatever name is on it", async () => {
     const address = "198.51.100.6";
     const statuses: number[] = [];

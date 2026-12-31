@@ -439,6 +439,19 @@ describe("a sheet that would break the game", () => {
     expect(before.length).toBeGreaterThan(100);
   });
 
+  /** Two puzzles of every rating keep theirs, so no tier is empty. */
+  function mostlyUnrated(good: Sheet): Sheet {
+    const kept = new Map<string, number>();
+    return {
+      ...good,
+      meta: good.meta.map((row, i) => {
+        const seen = kept.get(row[2]!) ?? 0;
+        kept.set(row[2]!, seen + 1);
+        return i === 0 || seen < 2 ? row : row.with(2, "");
+      }),
+    };
+  }
+
   const broken: [string, (good: Sheet) => Sheet, string][] = [
     ["the metadata tab renamed, so the first tab answers", (good) => ({ ...good, meta: [["read me"], ["how to add a puzzle"]] }), '"Puzzles" tab'],
     ["the metadata tab empty", (good) => ({ ...good, meta: [] }), '"Puzzles" tab'],
@@ -447,6 +460,7 @@ describe("a sheet that would break the game", () => {
     ["a column inserted before the set", (good) => ({ ...good, meta: withColumn(good.meta, 7) }), "column H's heading"],
     ["a column inserted on the codes tab", (good) => ({ ...good, codes: withColumn(good.codes, 1) }), '"blueprint urls" tab'],
     ["every difficulty blanked", (good) => ({ ...good, meta: good.meta.map((row, i) => (i ? row.with(2, "") : row)) }), "no easy"],
+    ["most difficulties blanked, with one of each tier left", mostlyUnrated, "take the difficulty off"],
   ];
 
   test.each(broken)("%s: writes nothing, exits 3, and says what to fix", async (_what, damage, says) => {

@@ -302,6 +302,28 @@ function requireEveryTier(db: Database, publishing: boolean): void {
   );
 }
 
+/** Below this many ratings on file, half of them changing is ordinary editing. */
+const RATED_ENOUGH_TO_JUDGE = 20;
+
+function ratedCount(db: Database): number {
+  return db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM archive_puzzles WHERE difficulty > 0").get()!.n;
+}
+
+/**
+ * Throws when more than half the ratings on file would go in one sync.
+ *
+ * {@link requireEveryTier} is satisfied by one puzzle of each, so a sheet whose
+ * difficulty column was mostly cleared got past it, and every day after was
+ * dealt from the handful still rated. A few blanks are ordinary and still sync.
+ */
+function requireMostRatings(before: number, after: number): void {
+  if (before < RATED_ENOUGH_TO_JUDGE || after * 2 >= before) return;
+  throw new SheetProblem(
+    `This sync would take the difficulty off ${before - after} of ${before} puzzles, so nothing was ` +
+      `synced. Check the difficulties on the sheet's "${TAB_OF[META_SHEET]}" tab, then sync again.`,
+  );
+}
+
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
 
@@ -361,6 +383,7 @@ async function main(): Promise<void> {
     // the loop below, which reads and writes rows and replays nothing:
     // milliseconds, far inside the game's own wait.
     const writeAll = db.transaction(() => {
+      const ratedBefore = ratedCount(db);
       for (const { puzzle, meta } of built) {
         // A SAVEPOINT per puzzle, because the catch below is INSIDE the
         // transaction: without one, a puzzle that throws half-way through its
@@ -381,6 +404,7 @@ async function main(): Promise<void> {
       // Inside the transaction, so a refusal takes every write above with it,
       // and before the dry run ends, so a dry run says it too.
       requireEveryTier(db, options.publish);
+      requireMostRatings(ratedBefore, ratedCount(db));
       if (options.dryRun) throw new DryRun();
     });
     try {

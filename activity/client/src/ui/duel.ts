@@ -589,9 +589,12 @@ export interface DuelPanel {
   update(duel: DuelView, selfId: string, remainingMs: number): void;
   setOpponent(progress: DuelProgress): void;
   say(message: string): void;
+  /** Rush mode: how many skips are left on the puzzle just dealt. */
+  setSkips(left: number): void;
 }
 
-export function createDuelPanel(): DuelPanel {
+/** @param onSkip the same as the skip key, for somebody with no keyboard. */
+export function createDuelPanel(onSkip: () => void = () => {}): DuelPanel {
   const clock = el("span", { class: "rush__clock", text: "—" });
   const you = el("span", { class: "stat__value", text: "0" });
   const them = el("span", { class: "stat__value", text: "0" });
@@ -602,6 +605,21 @@ export function createDuelPanel(): DuelPanel {
   const row = (key: string, value: HTMLElement) =>
     el("div", { class: "stat" }, el("span", { class: "stat__key", text: key }), value);
 
+  const skip = el("button", {
+    class: "btn btn--small",
+    text: "Skip",
+    title: "Leave this puzzle for the next one",
+    on: {
+      click: () => {
+        // Not left focused: Enter would press it again, and a skip is spent.
+        skip.blur();
+        onSkip();
+      },
+    },
+  });
+  // Only a rush has skips; a round is one puzzle, for both.
+  const skipRow = el("div", { class: "btnrow", attrs: { hidden: true } }, skip);
+
   const element = panel(
     "Versus",
     { class: "panel--tinted" },
@@ -611,6 +629,7 @@ export function createDuelPanel(): DuelPanel {
     row("Them", them),
     // A bar, never a board: how far along, with no hint of how they got there.
     el("div", { class: "meter__track" }, opponentBar),
+    skipRow,
     note,
   );
 
@@ -622,6 +641,7 @@ export function createDuelPanel(): DuelPanel {
       const other = duel.players.find((player) => player.id !== selfId);
       you.textContent = String(mine?.score ?? 0);
       them.textContent = String(other?.score ?? 0);
+      skipRow.hidden = duel.settings.mode !== "rush";
       roundLabel.textContent =
         duel.settings.mode === "rush" ? "rush" : `${duel.round} of ${duel.settings.rounds}`;
       const seconds = Math.max(0, remainingMs) / SECOND_MS;
@@ -636,6 +656,11 @@ export function createDuelPanel(): DuelPanel {
 
     say(message) {
       note.textContent = message;
+    },
+
+    setSkips(left) {
+      skip.disabled = left <= 0;
+      skip.textContent = `Skip (${Math.max(0, left)} left)`;
     },
   };
 }

@@ -44,7 +44,7 @@ import {
   type StandingBoard,
   type TierMark,
 } from "../wire";
-import { byText, textOrder, then } from "./rank";
+import { byText, textOrder, thenBy } from "./rank";
 
 /** Every column of every table here, in the order a row lists its values. */
 export const PLAYER_COLUMNS = Object.freeze({
@@ -383,7 +383,7 @@ export function readPlayerData(db: Database): PlayerData {
 type PlayerCells = { [K in (typeof PLAYER_COLUMNS.players)[number]]: K extends "key" | "name" ? string : number | null };
 
 /** Case-folded, then exact, then by key: how a reader would look a name up. */
-const byName = then<{ name: string; key: string }>(
+const byName = thenBy<{ name: string; key: string }>(
   byText((row) => row.name.toLowerCase()),
   byText((row) => row.name),
   byText((row) => row.key),
@@ -445,7 +445,7 @@ function readServers(db: Database): SiteServer[] {
     .query<SiteServer, []>(`SELECT ${columnList("servers")} FROM servers`)
     .all()
     .toSorted(
-      then<SiteServer>(
+      thenBy<SiteServer>(
         byText((row) => row.name?.toLowerCase() ?? null),
         byText((row) => row.name),
         (a, b) => textOrder(a.key, b.key),

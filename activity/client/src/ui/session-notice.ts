@@ -21,7 +21,7 @@ export interface SessionNotice {
 export function createSessionNotice(signIn: (() => void) | null): SessionNotice {
   const element = el(
     "div",
-    { class: "update-chip", attrs: { role: "alert", hidden: true } },
+    { class: "update-chip session-notice", attrs: { role: "alert", hidden: true } },
     el("span", {
       class: "update-chip__text",
       text: signIn

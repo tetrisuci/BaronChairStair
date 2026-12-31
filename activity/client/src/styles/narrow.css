@@ -424,6 +424,11 @@
   .credits__title { font-size: 13px; }
   .masthead { gap: 8px; }
   .masthead__controls { gap: 5px; }
+  /* During a run the header is one line that slides, and the notice is wider
+     than a phone. The button comes first, so what is cut is the end of the
+     sentence and never the way out. */
+  .session-notice { padding-left: 4px; padding-right: 10px; }
+  .session-notice .btn { order: -1; }
   .masthead__controls .btn { padding: 5px 7px; font-size: 10px; }
 
   /*

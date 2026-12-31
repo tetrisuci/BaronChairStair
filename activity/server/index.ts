@@ -268,9 +268,14 @@ app.use("/api/rush/run", rateLimitByPlayer({ max: 12, windowMs: MINUTE }, GUESTS
 // The backstop, across all three routes that replay: however many accounts one
 // address signs in with, it gets this many. Three a minute each for forty
 // people, and at the worst log there is, nine seconds of every sixty.
-const replaysPerAddress = rateLimit({ max: 120, windowMs: MINUTE }, callerKey);
+const REPLAYS_PER_ADDRESS = { max: 120, windowMs: MINUTE };
+const replaysPerAddress = rateLimit(REPLAYS_PER_ADDRESS, callerKey);
+// Half of those at most to guests and to anybody with no session, counted over
+// the three routes together. Forty of each would be the whole hundred and
+// twenty, and one stranger could then shut out every player in the room.
+const replaysByGuests = rateLimitByPlayer(REPLAYS_PER_ADDRESS, { max: 60, windowMs: MINUTE });
 for (const path of ["/api/daily/run", "/api/puzzles/:id/clear", "/api/rush/run"]) {
-  app.use(path, replaysPerAddress);
+  app.use(path, replaysByGuests, replaysPerAddress);
 }
 // Tighter than the daily's twenty, because a submission replays a board the
 // caller chose rather than one of today's. Nobody writes five puzzles a

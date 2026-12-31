@@ -28,6 +28,7 @@ import type { HandInOptions } from "../client/src/api";
 import type { SettingsStore } from "../client/src/settings";
 import { DEFAULT_DUEL_SETTINGS, type DuelEvent, type DuelView } from "../shared/duel";
 import { RUSH_DURATION_MS } from "../shared/rush";
+import { createDuelPanel } from "../client/src/ui/duel";
 import { RUSH_GRACE_MS, RUSH_HAND_IN_MARGIN_MS } from "../client/src/game/rush";
 import {
   boot,
@@ -329,6 +330,28 @@ const NOTICE = {
 const RIVAL = { id: "player-2", username: "Rival", avatarUrl: null };
 
 /** A two-seat duel as the server describes it; the match is over unless told otherwise. */
+describe("a rush duel without a keyboard", () => {
+  const skipIn = (panel: ReturnType<typeof createDuelPanel>) => panel.element.querySelector("button")!;
+
+  test("has a Skip button, which goes when the skips do", () => {
+    let pressed = 0;
+    const panel = createDuelPanel(() => (pressed += 1));
+    panel.setSkips(1);
+    panel.update(duelView({ settings: { ...DEFAULT_DUEL_SETTINGS, mode: "rush" } }), PLAYER.id, 60_000);
+    expect(skipIn(panel).closest<HTMLElement>(".btnrow")!.hidden).toBe(false);
+    skipIn(panel).click();
+    expect(pressed).toBe(1);
+    panel.setSkips(0);
+    expect(skipIn(panel).disabled).toBe(true);
+  });
+
+  test("and a round of one puzzle has none", () => {
+    const panel = createDuelPanel();
+    panel.update(duelView(), PLAYER.id, 60_000);
+    expect(skipIn(panel).closest<HTMLElement>(".btnrow")!.hidden).toBe(true);
+  });
+});
+
 function duelView(overrides: Partial<DuelView> = {}): DuelView {
   return {
     id: "duel-1",

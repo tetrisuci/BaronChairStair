@@ -78,15 +78,20 @@ export function byText<T>(of: (row: T) => string | null): Order<T> {
  * shown players never share. A player who hid comes after every shown one.
  */
 export function byPlayer<T extends SnapshotPlayer>(): Order<T> {
-  return then(
+  return thenBy(
     byText((row: T) => row.name?.toLowerCase() ?? null),
     byText((row: T) => row.name),
     byText((row: T) => row.playerKey),
   );
 }
 
-/** The first order that tells two rows apart. */
-export function then<T>(...orders: readonly Order<T>[]): Order<T> {
+/**
+ * The first order that tells two rows apart.
+ *
+ * Not called `then`: a module that exports one is taken for a promise by
+ * `await import()`, which calls it and waits for ever.
+ */
+export function thenBy<T>(...orders: readonly Order<T>[]): Order<T> {
   return (a, b) => {
     for (const order of orders) {
       const found = order(a, b);
