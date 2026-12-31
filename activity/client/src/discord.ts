@@ -185,8 +185,8 @@ async function resumeOnWeb(api: Api): Promise<Connection | null> {
 
 async function connectOnWeb(api: Api, config: ServerConfig, root: HTMLElement): Promise<Connection> {
   const { clientId, guestPlay, webSignIn } = config;
-  // Discord comes back to one address, and the state this tab remembers is only
-  // readable there — so from any other address there is no sign-in to offer.
+  // Discord comes back to one address, and the state this browser remembers
+  // is only readable there — so from any other address there is no sign-in to offer.
   const redirect =
     webSignIn !== null && new URL(webSignIn).origin === window.location.origin ? webSignIn : null;
 
@@ -195,9 +195,9 @@ async function connectOnWeb(api: Api, config: ServerConfig, root: HTMLElement): 
   if (returned.kind === "failed") problem = returned.message;
   if (returned.kind === "code") {
     try {
-      const { token, player } = await api.session({ code: returned.code, web: true });
+      const { token, player, expiresInMs = 0 } = await api.session({ code: returned.code, web: true });
       api.setToken(token);
-      saveWebSession({ token, player });
+      saveWebSession({ token, player, expiresInMs });
       return signedInOnWeb(api, player);
     } catch (error) {
       console.error("[puzzle] could not finish signing in", error);

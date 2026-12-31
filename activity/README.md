@@ -193,8 +193,10 @@ puzzles are played inside Discord.
   Discord does not say which server a browser came from, so the session takes the
   server the player last filed a daily or a rush from, if Discord confirms they
   are still in it, and otherwise none. The signed session is kept in the browser's
-  `localStorage` until it expires or the player signs out; Discord's access token
-  is never sent to the page.
+  `localStorage` until the player signs out. A page load picks it up for the first
+  three quarters of its life (`SESSION_TTL_HOURS`, 24 by default) and after that
+  asks for a new sign-in, so a session does not run out in the middle of a puzzle.
+  Discord's access token is never sent to the page.
 - **`ALLOW_GUEST_PLAY=true`** offers *Play as a guest*: the archive and practice
   rush, with nothing saved. Every guest is one shared identity, so
   `server/guest.ts` lists the only routes one may call. The boards and profiles

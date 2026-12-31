@@ -583,7 +583,10 @@ export class Api {
   session(body: { code?: string; guildId?: string | null; web?: boolean }): Promise<{
     token: string;
     player: PlayerProfile;
+    /** For the SDK, which wants it back. A browser is sent none. */
     accessToken?: string;
+    /** How long the token lasts from now. Sent to a browser, which keeps it. */
+    expiresInMs?: number;
     guest: boolean;
   }> {
     return this.request("/api/session", { method: "POST", body: JSON.stringify(body) });

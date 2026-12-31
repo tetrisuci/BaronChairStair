@@ -339,8 +339,14 @@ app.post("/api/session", async (c) => {
   recordSignInGuild(store.siteIdentity, guild);
   const { token } = await mintSession(player, guild?.id ?? null);
   // The SDK has to be handed the access token back. A browser has no use for
-  // it, so it is never sent one to lose.
-  return c.json({ token, player, ...(web ? {} : { accessToken }), guest: false });
+  // it, so it is never sent one to lose. It keeps the session across reloads
+  // instead, so it is told how long that is good for.
+  return c.json({
+    token,
+    player,
+    ...(web ? { expiresInMs: config.sessionTtlMs } : { accessToken }),
+    guest: false,
+  });
 });
 
 // ── Daily puzzle ─────────────────────────────────────────────────────────────

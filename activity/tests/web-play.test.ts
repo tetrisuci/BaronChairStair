@@ -191,7 +191,10 @@ describe("signing in from a browser", () => {
   });
 
   test("and Discord's own access token stays on the server", async () => {
-    expect((await signIn({ code: "browser:newcomer", web: true })).body).not.toHaveProperty("accessToken");
+    const { body } = await signIn({ code: "browser:newcomer", web: true });
+    expect(body).not.toHaveProperty("accessToken");
+    // What it is told instead: how long the session it will keep is good for.
+    expect(body.expiresInMs).toBe(24 * 3_600_000);
   });
 
   test("the activity's sign-in is unchanged: no redirect, and its access token back", async () => {

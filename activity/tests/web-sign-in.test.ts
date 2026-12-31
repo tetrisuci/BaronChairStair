@@ -2,11 +2,11 @@
  * The browser's half of signing in, and what the page shows a guest.
  *
  * The first part is the trip to Discord and back, where the rule that matters
- * is `state`: a code this tab did not ask for is somebody else's. The second
+ * is `state`: a code this browser did not ask for is somebody else's. The second
  * boots the whole app as a guest and presses the things a guest may not have.
  */
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { showWelcome } from "../client/src/ui/welcome";
 import {
   authorizeUrl,
@@ -23,9 +23,10 @@ usePage();
 const REDIRECT = "https://local.test/";
 const PLAYER = { id: "player-1", username: "Tester", avatarUrl: null };
 
-/** The page, with `sessionStorage`, which `live-client` has no need of. */
+const HOUR = 3_600_000;
+afterEach(() => void setSystemTime());
+
 function arriveAt(search: string): void {
-  (globalThis as { sessionStorage: Storage }).sessionStorage = window.sessionStorage;
   window.history.replaceState(null, "", `/${search}`);
 }
 
@@ -54,7 +55,7 @@ describe("the trip to Discord and back", () => {
     expect(takeSignInReturn()).toEqual({ kind: "none" });
   });
 
-  test("a code with this tab's state is taken, once, and leaves the address bar", () => {
+  test("a code with this browser's state is taken, once, and leaves the address bar", () => {
     arriveAt("");
     const state = stateOf(beginSignIn("client-1", REDIRECT));
     arriveAt(`?code=abc&state=${state}`);
@@ -65,7 +66,7 @@ describe("the trip to Discord and back", () => {
     expect(takeSignInReturn().kind).toBe("failed");
   });
 
-  test("a code this tab never asked for is refused", () => {
+  test("a code this browser never asked for is refused", () => {
     arriveAt("?code=theirs&state=theirs");
     expect(takeSignInReturn().kind).toBe("failed");
     beginSignIn("client-1", REDIRECT);
@@ -77,6 +78,23 @@ describe("the trip to Discord and back", () => {
     expect(window.location.search).toBe("");
   });
 
+  test("a return in another tab counts: the Discord app opens one on a phone", () => {
+    arriveAt("");
+    const state = stateOf(beginSignIn("client-1", REDIRECT));
+    // All a new tab does not share with the one that left.
+    window.sessionStorage.clear();
+    arriveAt(`?code=abc&state=${state}`);
+    expect(takeSignInReturn()).toEqual({ kind: "code", code: "abc" });
+  });
+
+  test("a sign-in begun long ago does not", () => {
+    arriveAt("");
+    const state = stateOf(beginSignIn("client-1", REDIRECT));
+    setSystemTime(Date.now() + HOUR);
+    arriveAt(`?code=abc&state=${state}`);
+    expect(takeSignInReturn().kind).toBe("failed");
+  });
+
   test("pressing Cancel on Discord's page says so", () => {
     arriveAt("");
     const state = stateOf(beginSignIn("client-1", REDIRECT));
@@ -85,11 +103,21 @@ describe("the trip to Discord and back", () => {
   });
 
   test("a session is kept across a reload, and not after signing out", () => {
-    saveWebSession({ token: "t", player: PLAYER });
-    expect(readWebSession()).toEqual({ token: "t", player: PLAYER });
+    const session = { token: "t", player: PLAYER, expiresInMs: 24 * HOUR };
+    saveWebSession(session);
+    expect(readWebSession()).toEqual(session);
     forgetWebSession();
     expect(readWebSession()).toBeNull();
     localStorage.setItem("puzzle.web-session.v1", "{not json");
+    expect(readWebSession()).toBeNull();
+  });
+
+  test("a session is not picked up with too little left to finish a puzzle on", () => {
+    const signedInAt = Date.now();
+    saveWebSession({ token: "t", player: PLAYER, expiresInMs: 24 * HOUR });
+    setSystemTime(signedInAt + 17 * HOUR);
+    expect(readWebSession()?.token).toBe("t");
+    setSystemTime(signedInAt + 23 * HOUR);
     expect(readWebSession()).toBeNull();
   });
 });
