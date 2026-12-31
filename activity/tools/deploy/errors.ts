@@ -10,8 +10,15 @@ export class DeployError extends Error {
   override readonly name = "DeployError";
 }
 
-/** The same failure, with the command that moves `app` back to what it ran before. */
+/**
+ * The same failure, with the command that moves `app` back to what it ran before.
+ *
+ * The bot's says `--now`: this is printed when a bot did not come up, and one
+ * that is not ready is never quiet, so without the flag the way back would wait
+ * `botQuietLimitMinutes` for it and then refuse.
+ */
 export function withRollbackHint(error: unknown, app: string): unknown {
   if (!(error instanceof DeployError)) return error;
-  return new DeployError(`${error.message}\nGo back with \`bun run deploy rollback ${app}\`.`);
+  const flags = app === "bot" ? " --now" : "";
+  return new DeployError(`${error.message}\nGo back with \`bun run deploy rollback ${app}${flags}\`.`);
 }
