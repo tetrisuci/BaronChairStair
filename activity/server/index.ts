@@ -771,6 +771,7 @@ app.get("/api/discoveries", requireSession, (c) => {
 app.get("/api/daily/leaderboard", requireSession, (c) => {
   const session = c.get("session");
   const day = archive.currentDay();
+  const tier = c.req.query("tier");
   // One board for the day, merged in SQL. Three per-tier boards each applied
   // their own limit before anything joined them, which quietly dropped marks
   // for anyone near the bottom of one tier and the top of another.
@@ -781,6 +782,11 @@ app.get("/api/daily/leaderboard", requireSession, (c) => {
     // player who spent their day on rush is not somebody who did nothing —
     // and a second round trip to say so would only be a second thing to fail.
     rush: store.rushLeaderboard(day, session.guildId, LEADERBOARD_SIZE),
+    // One tier's own rows, with its times, for the board beside that puzzle's
+    // result. The same rows its hand-in answers with, for a card reopened later.
+    ...(tier === undefined
+      ? {}
+      : { tierBoard: store.leaderboard(day, session.guildId, readTier(tier), LEADERBOARD_SIZE) }),
   });
 });
 

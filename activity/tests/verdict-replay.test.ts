@@ -47,6 +47,7 @@ function panelWith() {
   const handlers: VerdictHandlers = {
     onRetry: () => void fired.push("retry"),
     onReplay: () => void fired.push("replay"),
+    onSendAgain: () => void fired.push("send"),
     onToggleLeaderboard: () => void fired.push("leaderboard"),
     onPractice: () => void fired.push("practice"),
     onSolutions: () => void fired.push("solutions"),
@@ -100,6 +101,26 @@ describe("a sheet that is still the player's to file", () => {
     panel.update(fields(false), null, { scored: true, cleared: false });
     press(panel.element, "Try again");
     expect(fired).toEqual(["retry"]);
+  });
+});
+
+describe("a solve the server has not filed", () => {
+  const NOTE = "Not saved yet.";
+
+  test("says so, and offers to send it rather than to play it again", () => {
+    const { panel, fired } = panelWith();
+    panel.update(fields(true), null, { scored: true, cleared: false, unsaved: { note: NOTE, offer: "send" } });
+    expect(panel.element.textContent).toContain(NOTE);
+    expect(buttons(panel.element)).not.toContain("Play again");
+    press(panel.element, "Send again");
+    expect(fired).toEqual(["send"]);
+  });
+
+  test("offers neither while it is being sent", () => {
+    const { panel } = panelWith();
+    panel.update(fields(true), null, { scored: true, cleared: false, unsaved: { note: NOTE, offer: "wait" } });
+    const labels = buttons(panel.element);
+    for (const label of ["Send again", "Play again", "Try again"]) expect(labels).not.toContain(label);
   });
 });
 

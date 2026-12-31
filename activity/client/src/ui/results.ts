@@ -59,6 +59,8 @@ export interface VerdictHandlers {
    * move what is recorded.
    */
   readonly onReplay: () => void;
+  /** Send a solve the server has not answered for yet again. */
+  readonly onSendAgain: () => void;
   readonly onToggleLeaderboard: () => void;
   readonly onPractice: () => void;
   readonly onBackToDaily: () => void;
@@ -83,6 +85,22 @@ export interface VerdictOptions {
    * failed one they have never solved should not.
    */
   readonly cleared: boolean;
+  /**
+   * A solve the server has not filed. The card would otherwise look exactly
+   * like one it had.
+   */
+  readonly unsaved?: Unsaved;
+}
+
+export interface Unsaved {
+  /** What happened to it, in the player's words. */
+  readonly note: string;
+  /**
+   * What stands where "Play again" would. "send" sends it again, "wait" is
+   * nothing while that is under way, "retry" is the sheet still theirs to
+   * file, and "replay" is "Play again" after all, for a day that is over.
+   */
+  readonly offer: "send" | "wait" | "retry" | "replay";
 }
 
 export interface VerdictPanel {
@@ -109,6 +127,7 @@ export function createVerdictPanel(handlers: VerdictHandlers): VerdictPanel {
   return {
     element,
     update(fields, run, options) {
+      const offer = options.unsaved?.offer ?? (fields.solved ? "replay" : "retry");
       caption.textContent = options.scored ? "Result" : "Practice";
       replaceChildren(
         body,
@@ -117,6 +136,9 @@ export function createVerdictPanel(handlers: VerdictHandlers): VerdictPanel {
         stat("Restarts", fields.resets),
         run && !run.solved ? stat("Recorded", "unsolved") : null,
         options.scored ? el("pre", { class: "share", text: shareText(fields) }) : null,
+        options.unsaved
+          ? el("p", { class: "welcome__problem", text: options.unsaved.note, attrs: { role: "status" } })
+          : null,
         el(
           "div",
           { class: "btnrow" },
@@ -139,18 +161,33 @@ export function createVerdictPanel(handlers: VerdictHandlers): VerdictPanel {
           //
           // A filed miss gets both, and they are different things: retry the
           // sheet that is still open, or replay one already closed.
-          fields.solved
+          //
+          // Solved and *not* filed is neither: the run is not on the board, so
+          // there is nothing for a replay to stand beside, and the offer is to
+          // send the one they made.
+          offer === "send"
+            ? el("button", {
+                class: "btn btn--primary",
+                text: "Send again",
+                title: "Send this solve to the server again. It keeps the time you made.",
+                on: { click: () => handlers.onSendAgain() },
+              })
+            : null,
+          offer === "replay"
             ? el("button", {
                 class: "btn",
                 text: "Play again",
                 title: "Play this puzzle again. Your filed run stands — this one is not recorded.",
                 on: { click: () => handlers.onReplay() },
               })
-            : el("button", {
+            : null,
+          offer === "retry"
+            ? el("button", {
                 class: "btn",
                 text: "Try again",
                 on: { click: () => handlers.onRetry() },
-              }),
+              })
+            : null,
           el("button", {
             class: "btn",
             text: "Random puzzle",
@@ -180,6 +217,8 @@ export function createVerdictPanel(handlers: VerdictHandlers): VerdictPanel {
 export interface LeaderboardPanel {
   readonly element: HTMLElement;
   update(entries: readonly StoredRun[], selfId: string): void;
+  /** A sentence where the rows would be, while there are none to show. */
+  say(message: string): void;
   setVisible(visible: boolean): void;
 }
 
@@ -187,15 +226,17 @@ export function createLeaderboardPanel(): LeaderboardPanel {
   const body = el("div", { class: "board-list" });
   const element = panel("Leaderboard", {}, body);
   element.hidden = true;
+  const say = (message: string): void => replaceChildren(body, el("p", { class: "note", text: message }));
 
   return {
     element,
+    say,
     setVisible(visible) {
       element.hidden = !visible;
     },
     update(entries, selfId) {
       if (entries.length === 0) {
-        replaceChildren(body, el("p", { class: "note", text: "Nobody has solved it yet. Be first." }));
+        say("Nobody has solved it yet. Be first.");
         return;
       }
       replaceChildren(

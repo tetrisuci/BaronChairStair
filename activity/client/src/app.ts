@@ -24,7 +24,7 @@ import type {
 } from "./api";
 import type { ArchiveListing } from "@shared/puzzle";
 import { filterArchive } from "@shared/archive-filter";
-import { ApiError, DAILY_STALE_STATUS } from "./api";
+import { ApiError, DAILY_STALE_STATUS, TOO_MANY_STATUS } from "./api";
 import { CLIENT_BUILD_ID, type PlayState } from "./build-id";
 import { InputRouter } from "./game/input";
 
@@ -51,6 +51,7 @@ import {
   createLeaderboardPanel,
   createVerdictBadge,
   createVerdictPanel,
+  type Unsaved,
 } from "./ui/results";
 import { createExplorer } from "./ui/explorer";
 import { createAlternates } from "./ui/alternates";
@@ -60,6 +61,14 @@ import type { SubmissionVerdict } from "./ui/builder-submit";
 import type { SubmissionBody } from "./ui/builder-state";
 import { createSittings, type Sittings } from "./sittings";
 import { createStartedPuzzles, type StartedPuzzles } from "./started";
+import {
+  createUnsentSolves,
+  type DailyHandIn,
+  isFinalRefusal,
+  isSameHandIn,
+  type UnsentSolve,
+  type UnsentSolves,
+} from "./unsent";
 import { lockedPuzzleIds } from "./daily-lock";
 import { afterMatchNote, DuelClient, type DuelClosure } from "./game/duel";
 import {
@@ -79,7 +88,8 @@ import { createSettingsDialog } from "./ui/settings-dialog";
 import { createSiteVisibilityRow } from "./ui/site-visibility-row";
 import type { ShareFields } from "./ui/share";
 import { createUpdateNotice, type UpdateNotice } from "./ui/update-chip";
-import { guestPanel } from "./ui/welcome";
+import { createSessionNotice, type SessionNotice } from "./ui/session-notice";
+import { guestPanel, noServerPanel } from "./ui/welcome";
 
 /** A puzzle on the table, and whether playing it counts; see `App.sheet`. */
 type Sheet = ScoredSheet | PracticeSheet;
@@ -115,6 +125,16 @@ const CLOCK_TICK_MS = 100;
 const TOAST_MS = 2200;
 /** What a hand-in says while it waits out a restart. */
 const RECONNECTING = "Reconnecting…";
+/** The same for a hand-in told to slow down, which can wait most of a minute. */
+const WAITING_ITS_TURN = "Busy right now — sending again in a moment…";
+/** For a sentence that arrives unasked and is the only word on its subject. */
+const LONG_TOAST_MS = 7000;
+/**
+ * How long before the day is asked for again when the last answer did not bring
+ * a new one: the server is away, or this clock is ahead of the server's.
+ */
+const DAY_REREAD_MS = 30_000;
+const DAY_ENDED = "That day has ended — today's puzzles are on Home";
 
 /**
  * How long the verdict badge stays on a board that has a solution to read.
@@ -203,7 +223,10 @@ export class App {
   /** Owns the board's pointer lifecycle for the life of this app. */
   private readonly pointerPlay: PointerPlayHandle;
 
-  private readonly rushPanel = createRushPanel(() => this.rush?.giveUp());
+  private readonly rushPanel = createRushPanel(
+    () => this.rush?.giveUp(),
+    () => this.skipPuzzle(),
+  );
   private readonly rushBoard = createRushBoard();
   private readonly rushRecords = createRushRecords((scope) => {
     this.rushScope = scope;
@@ -262,7 +285,7 @@ export class App {
     // Straight onto a board. There was a chooser between the two — the same
     // three rows, one click deeper — and folding it into the front door is
     // half of what this screen is for.
-    onPick: (tier) => this.showDailyTier(tier),
+    onPick: (tier) => void this.pickTier(tier),
     onRush: () => this.enterRush(),
     onDuel: () => {
       if (this.needsAccount("play 1v1")) return;
@@ -291,6 +314,10 @@ export class App {
   private builderRun: PuzzleRun | null = null;
   private builderPuzzle: PuzzlePrompt | null = null;
   private daily: DailyResponse | null = null;
+  /** The read of the day under way, so everything that wants one shares it. */
+  private dayRead: Promise<boolean> | null = null;
+  /** When the day was last asked for, and whether an answer came. */
+  private dayAsked = { at: 0, answered: false };
   /**
    * Which of the day's tiers is on the board.
    *
@@ -317,11 +344,25 @@ export class App {
    * chip stays down meanwhile; see {@link App.handingIn}.
    */
   private handInsOut = 0;
+  /** Daily solves the server has not answered for, kept across the page closing. */
+  private readonly unsent: UnsentSolves;
+  /** The ones being sent now, first time or again, so none is sent beside itself. */
+  private sendingDaily: readonly DailyHandIn[] = [];
+  /** The unsent solve whose card is up, and what it was put up over; see {@link App.showsUnsent}. */
+  private unsentCard: { readonly solve: UnsentSolve; readonly sheet: Sheet | null; readonly run: PuzzleRun | null } | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private countdownTimer: ReturnType<typeof setInterval> | null = null;
 
   /** "Update ready", in the header, when the server is serving a build this page is not. */
   private readonly updateNotice: UpdateNotice;
+  /** "Your sign-in has run out", from the first request refused for it. */
+  private readonly sessionNotice: SessionNotice;
+
+  /**
+   * The sheet whose tier the leaderboard panel holds, or null for none. The panel
+   * names no tier, so another one's rows in it read as this puzzle's.
+   */
+  private boardSheet: Sheet | null = null;
 
   /**
    * The sheet on the table. Today's puzzle is scored; an archive sheet picked
@@ -376,6 +417,10 @@ export class App {
   ) {
     this.started = createStartedPuzzles(connection.player.id);
     this.sittings = createSittings(connection.player.id);
+    this.unsent = createUnsentSolves(connection.practiceOnly ? null : connection.player.id);
+    this.sessionNotice = createSessionNotice(connection.signInAgain);
+    connection.api.onSessionOver(() => this.sessionNotice.show());
+    connection.api.onSessionRenewed(() => this.sessionNotice.hide());
     this.updateNotice = createUpdateNotice({
       clientBuild,
       api: connection.api,
@@ -415,8 +460,11 @@ export class App {
     });
 
     this.verdict = createVerdictPanel({
-      onRetry: () => this.startRun(),
+      onRetry: () => this.retrySheet(),
       onReplay: () => void this.replaySheet(),
+      onSendAgain: () => {
+        if (this.unsentCard) void this.sendUnsent(this.unsentCard.solve);
+      },
       onToggleLeaderboard: () => this.toggleLeaderboard(),
       onPractice: () => void this.startPractice(),
       onBackToDaily: () => this.returnToDaily(),
@@ -451,7 +499,7 @@ export class App {
       (tab) => {
         this.solutionRequest += 1;
         if (tab !== "alternates") return;
-        if (this.needsAccount("see other players' solutions")) this.alternates.failed();
+        if (this.connection.practiceOnly) this.alternates.signedOut(this.connection.signIn);
         else void this.loadAlternates();
       },
     );
@@ -542,7 +590,9 @@ export class App {
     this.mount();
     this.input.attach();
     window.addEventListener("resize", this.relayout);
-    window.addEventListener("beforeunload", () => this.dispose());
+    window.addEventListener("pagehide", this.onPageHide);
+    window.addEventListener("online", this.onOnline);
+    document.addEventListener("visibilitychange", this.onVisibility);
     new ResizeObserver(this.relayout).observe(this.stage);
     this.startCountdown();
 
@@ -554,7 +604,28 @@ export class App {
     }
 
     this.showHome();
+    void this.sendUnsent();
   }
+
+  /**
+   * The page is going, and this app with it — unless the browser is keeping the
+   * page to come back to. Pressing Back then shows it exactly as it was left,
+   * with nothing run again, so an app put away on the way out was a board that
+   * took no touch and a clock that had stopped. `beforeunload` cannot tell the
+   * two apart, and fires for a download too.
+   */
+  private readonly onPageHide = (event: PageTransitionEvent): void => {
+    if (!event.persisted) this.dispose();
+  };
+
+  private readonly onOnline = (): void => void this.sendUnsent();
+
+  private readonly onVisibility = (): void => {
+    if (document.visibilityState !== "visible") return;
+    void this.renewDay(true);
+    // Back from signing in again in another tab, which may have sent it too.
+    void this.sendUnsent();
+  };
 
   /**
    * Whether this needs a Discord account and there is none, saying so if not.
@@ -603,20 +674,16 @@ export class App {
   private showHome(): void {
     if (!this.daily) return;
     this.leaveForScreen();
-    this.home.update(
-      this.daily.day,
-      this.daily.puzzles,
-      this.daily.streak,
-      // What the server cannot know: a daily run is filed only when it solves,
-      // so a puzzle somebody opened and walked away from looks untouched from
-      // its side of the wire.
-      this.startedToday(),
-    );
-    const { practiceOnly, signIn } = this.connection;
+    this.paintHome();
+    const { practiceOnly, signIn, noServer } = this.connection;
     if (practiceOnly) {
       this.home.mountBoard(guestPanel(signIn));
     } else {
-      this.home.mountBoard(this.dailyBoard.element, this.discoveryBoard.element);
+      this.home.mountBoard(
+        ...(noServer ? [noServerPanel()] : []),
+        this.dailyBoard.element,
+        this.discoveryBoard.element,
+      );
       void this.loadDiscoveries();
     }
     // `full` rather than `wide`+`fill`: two columns want the deck's whole width,
@@ -624,6 +691,52 @@ export class App {
     // day can scroll inside itself instead of stretching the page.
     this.showScreen({ full: true }, this.home.element);
     void this.loadLeaderboard();
+    void this.renewDay(true);
+  }
+
+  /** The day as it stands, on the home screen. Safe while it is already up. */
+  private paintHome(): void {
+    if (!this.daily) return;
+    const { day, puzzles, streak } = this.daily;
+    this.home.update(
+      day,
+      puzzles,
+      streak,
+      // What the server cannot know: a daily run is filed only when it solves,
+      // so a puzzle somebody opened and walked away from looks untouched from
+      // its side of the wire.
+      this.startedToday(),
+      new Set(this.unsent.all().filter(({ request }) => request.day === day).map(({ request }) => request.tier)),
+    );
+  }
+
+  private get homeShowing(): boolean {
+    return this.home.element.isConnected;
+  }
+
+  /**
+   * One of the day's sheets, pressed on Home.
+   *
+   * The day is read again first if it has ended: a sheet dealt from the old one
+   * is refused when it is handed in, however well it was played. Pressing a
+   * card that has just been replaced deals nothing — the clock starts the
+   * moment a puzzle is dealt, and this is not the one they chose.
+   */
+  private async pickTier(tier: DailyTier): Promise<void> {
+    if (this.dayIsOver) {
+      const day = this.daily?.day;
+      const read = await this.renewDay(true);
+      if (!this.homeShowing) return;
+      if (!read) {
+        this.toast("Could not read today's puzzles. Check your connection.");
+        return;
+      }
+      if (this.daily?.day !== day) {
+        this.toast("A new day — these are today's puzzles");
+        return;
+      }
+    }
+    this.showDailyTier(tier);
   }
 
   /**
@@ -644,6 +757,8 @@ export class App {
     const entry = this.dailyEntry;
     if (!entry) return;
     this.sheet = { puzzle: entry.puzzle, solution: entry.solution, scored: true, day: this.daily.day };
+    // Whatever tier it was open for, it was not this one.
+    this.leaderboard.setVisible(false);
     this.credits.update(entry.puzzle);
     this.hud.setPuzzle(entry.puzzle);
     // Rebuilt rather than left alone: a filed tier puts the walkthrough in this
@@ -661,7 +776,11 @@ export class App {
     this.showPlayfield();
     // Mounted first, painted second, as everywhere else: showPlayfield relays
     // out, a relayout resizes the canvas, and resizing a canvas clears it.
+    const unsent = this.unsent.find(this.daily.day, tier);
     if (entry.run) this.showFiledRun(entry.puzzle, entry.run, entry.solution);
+    // Solved already, and only the sending is left. Dealt again, the player
+    // would be timed on an answer they know, over the time they really made.
+    else if (unsent) this.showUnsentSolve(unsent);
     else this.startRun();
   }
 
@@ -698,7 +817,7 @@ export class App {
     if (!this.archive) {
       const { puzzles, cleared } = await this.connection.api.archive();
       this.archive = puzzles;
-      this.cleared = new Set(cleared);
+      this.takeCleared(cleared);
     }
     return this.archive;
   }
@@ -753,7 +872,9 @@ export class App {
     //
     // Safe to drop precisely here, and nowhere else: this puzzle's scored run
     // is already filed, so there is no longer a time for the tally to protect.
-    this.sittings.forget(this.daily?.day ?? 0, id);
+    // Asked rather than assumed: one that is still to be filed is refused below,
+    // and used to lose its clock on the way there.
+    if (!this.lockedPuzzleIds().has(id)) this.sittings.forget(this.daily?.day ?? 0, id);
     await this.openArchivePuzzle(id);
   }
 
@@ -839,6 +960,10 @@ export class App {
   private async openSolutions(id: number): Promise<void> {
     if (this.needsAccount("see other players' solutions")) return;
     const request = ++this.solutionRequest;
+    // The gate in `loadSolutions` reads `cleared`, which only the archive
+    // fills — so without this a line opened before Explore ever was, from a
+    // profile, told somebody who had solved it to solve it first.
+    if (!this.cleared.has(id) && !(await this.archiveRead(request))) return;
     const loaded = await this.loadSolutions(id, request);
     if (!loaded || request !== this.solutionRequest) return;
     this.solutionsFor = loaded.puzzle;
@@ -846,6 +971,22 @@ export class App {
     this.solutionsHistory = loaded.versions;
     this.historicalSolutions = null;
     this.showSolutionsMenu();
+  }
+
+  /**
+   * Loads the archive, and with it what this player has solved, for a gallery
+   * about to be opened. False when it could not be, having said so.
+   */
+  private async archiveRead(request: number): Promise<boolean> {
+    try {
+      await this.loadArchive();
+      return true;
+    } catch (error) {
+      if (request === this.solutionRequest) {
+        this.toast(error instanceof ApiError ? error.message : "Could not load the archive");
+      }
+      return false;
+    }
   }
 
   /**
@@ -907,14 +1048,7 @@ export class App {
    */
   private async openAlternate(puzzleId: number, solutionId: number): Promise<void> {
     const request = ++this.solutionRequest;
-    try {
-      await this.loadArchive();
-    } catch (error) {
-      if (request === this.solutionRequest) {
-        this.toast(error instanceof ApiError ? error.message : "Could not load the archive");
-      }
-      return;
-    }
+    if (!(await this.archiveRead(request))) return;
     const loaded = await this.loadSolutions(puzzleId, request);
     if (!loaded || request !== this.solutionRequest) return;
     this.solutionsFor = loaded.puzzle;
@@ -1774,6 +1908,8 @@ export class App {
     // and a player who presses Home in that time has left — and must not be
     // pulled back to this one's result, or into the middle of the next rush.
     const session = this.rush;
+    // Read now for the same reason: the next rush sets it anew.
+    const practice = this.rushPractice;
     this.input.setGameInputEnabled(false);
     this.stampBadge(summary.solved > 0, `${summary.solved} solved`);
     if (!ticket) return;
@@ -1783,7 +1919,10 @@ export class App {
         this.connection.api.submitRush(
           {
             ticket: ticket.token,
-            handling: this.settings.value.handling,
+            // What it was played under, which is not what is set now if the
+            // player changed it on the way: the server replays every segment
+            // under this one.
+            handling: session?.handling ?? this.settings.value.handling,
             segments: summary.segments.map((segment) => ({ events: segment.events })),
             timeToLastSolveMs: summary.timeToLastSolveMs,
             skipsUsed: summary.skipsUsed,
@@ -1810,6 +1949,7 @@ export class App {
         // this remains exact even if another device filed during a retry.
         isFirst: response.isFirst,
         best: response.best,
+        practice,
       });
       this.rushBoard.update(response.leaderboard, this.connection.player.id);
       if (response.ranked) this.rushState = null;
@@ -1829,6 +1969,8 @@ export class App {
         ranked: false,
         isFirst: false,
         best: this.rushState?.best ?? summary.solved,
+        practice,
+        problem: error instanceof ApiError ? error.message : "Something went wrong.",
       });
       this.toast(error instanceof ApiError ? error.message : "Could not file the rush");
     } finally {
@@ -1870,6 +2012,7 @@ export class App {
     // Ahead of the controls, where it reads as a remark about the page rather
     // than one more place to go — and hidden until there is something to say.
     this.masthead.mountControl(this.updateNotice.element);
+    this.masthead.mountControl(this.sessionNotice.element);
     // First control, and the only one that is a way *back* rather than a way
     // somewhere else: every screen can be left without knowing which one it is.
     this.masthead.mountControl(
@@ -2027,6 +2170,11 @@ export class App {
       if (this.replayBuilderTest()) this.toast("Handling changed — test restarted");
       return;
     }
+    // A rush is replayed whole under one handling, so it keeps its own.
+    if (this.rush) {
+      this.toast("Handling changed — it applies from your next rush");
+      return;
+    }
     const phase = this.run?.snapshot().phase;
     if (phase !== "ready" && phase !== "playing") return;
     this.startRun();
@@ -2097,83 +2245,235 @@ export class App {
     events: readonly InputEvent[],
     stillShowing: () => boolean,
   ): Promise<void> {
+    const request: DailyHandIn = {
+      // Which tier this log was played on. The server replays it
+      // against that board, so naming the wrong one fails to solve rather
+      // than filing anything.
+      tier: this.dailyTier,
+      // The day the sheet was dealt on, from the sheet: `daily` may
+      // already be the next day, read again after another tier's filing
+      // was refused. The server refuses this one too once its day is
+      // over, rather than replaying the log against tomorrow's puzzle of
+      // this tier.
+      day: sheet.day,
+      // The handling the attempt was played under, not whatever is set now.
+      handling: this.run?.handling ?? this.settings.value.handling,
+      events,
+      resets: snapshot.resets,
+      totalMs: snapshot.elapsedMs,
+    };
+    const solve: UnsentSolve = { request, card: this.toShareFields(snapshot) };
+    // Before it is sent rather than after it fails: the retries can run for
+    // seconds, and a page closed inside them never gets to the failure.
+    this.unsent.keep(solve);
     this.toast(this.connection.practiceOnly ? "Checking your solve…" : "Filing sheet…");
     // Whether the filing needed a retry, for the one sentence that would
     // otherwise misread one — see `presentFiling`.
     let retried = false;
     try {
-      const response = await this.handingIn(() =>
-        this.connection.api.submitRun(
-          {
-            // Which tier this log was played on. The server replays it
-            // against that board, so naming the wrong one fails to solve rather
-            // than filing anything.
-            tier: this.dailyTier,
-            // The day the sheet was dealt on, from the sheet: `daily` may
-            // already be the next day, read again after another tier's filing
-            // was refused. The server refuses this one too once its day is
-            // over, rather than replaying the log against tomorrow's puzzle of
-            // this tier.
-            day: sheet.day,
-            // The handling the attempt was played under, not whatever is set now.
-            handling: this.run?.handling ?? this.settings.value.handling,
-            events,
-            resets: snapshot.resets,
-            totalMs: snapshot.elapsedMs,
-          },
-          {
-            onRetrying: (notice) => {
-              retried = true;
-              this.showReconnecting(notice);
-            },
-          },
-        ),
-      );
+      const response = await this.sendDaily(request, (notice) => {
+        retried = true;
+        this.showReconnecting(notice);
+        // This wait can be most of a minute, which is too long to leave a
+        // player with a solved board and no card.
+        if (notice.status === TOO_MANY_STATUS && stillShowing()) this.presentUnsent(solve, "sending");
+      });
       this.clearReconnecting();
-      // Remember the filed sheet so returning from practice restores it.
-      // Only the tier that was filed. The other two are untouched — and their
-      // solutions must stay null, or filing the easy one would reveal them.
-      if (this.daily) {
-        this.daily = {
-          ...this.daily,
-          // The run that just landed is what moves these, and the response is
-          // the only place the new values exist — `api.daily()` runs once, at
-          // boot. They used to be spent immediately on the masthead tallies, so
-          // nothing needed to keep them; with those gone and the front page
-          // naming the streak in its own sentence, not carrying them here left
-          // that sentence printing the number from before the solve. A player
-          // extending a 6-day streak was told it was 6, and a player starting
-          // one today was told to start one.
-          streak: response.streak,
-          totalSolved: response.totalSolved,
-          puzzles: this.daily.puzzles.map((entry) =>
-            entry.tier === response.tier
-              ? { ...entry, run: response.run, solution: response.solution }
-              : entry,
-          ),
-        };
-      }
       if (stillShowing()) this.presentFiling(sheet.puzzle, snapshot, response, retried);
-      // The board of discoveries is on the front door, so it is refreshed
-      // whether or not the player is still here to be told about the line.
-      if (response.discovery?.isNew) void this.loadDiscoveries();
-      // The server has just recorded a clear for this puzzle if the run solved
-      // it. Without this the gate it opens stays shut on the client.
-      if (response.run.solved) {
-        this.cleared = new Set([...this.cleared, sheet.puzzle.id]);
-      }
+      // Gone Home and back while it was out, to the card that said so.
+      else if (this.showsUnsent(request)) this.showFiledRun(sheet.puzzle, response.run, response.solution);
     } catch (error) {
-      if (stillShowing()) this.presentVerdict(this.toShareFields(snapshot), null);
+      if (stillShowing() || this.showsUnsent(request)) this.presentUnsent(solve, App.unsentState(error));
       // Said even to a player who has moved on: it is the only word they get
-      // that the solve they walked away from never reached the board.
+      // that the solve they walked away from has not reached the board.
       this.toast(error instanceof ApiError ? error.message : "Could not file the sheet");
+    }
+  }
+
+  /**
+   * Sends one daily solve and takes in the answer, whoever is looking.
+   *
+   * The one way a solve is sent, the first time and every time after, so that
+   * what the server says is kept in one place: the solve stops being unsent the
+   * moment it is judged, and not before.
+   */
+  private async sendDaily(
+    request: DailyHandIn,
+    onRetrying?: (notice: RetryNotice) => void,
+  ): Promise<SubmitResponse> {
+    this.sendingDaily = [...this.sendingDaily, request];
+    try {
+      const response = await this.handingIn(() => this.connection.api.submitRun(request, { onRetrying }));
+      this.unsent.drop(request);
+      this.recordFiling(request, response);
+      return response;
+    } catch (error) {
+      if (isFinalRefusal(error)) this.unsent.drop(request);
       // The day this sheet was dealt on is over. The server's sentence says
       // so, and that is final for this sheet: nothing files it again, and
       // since it carries its own day, nothing can file it under the next one.
       // Reading the day again deals today's sheets from here on and unlocks
       // this one for practice, so "Play again" opens it unscored.
       if (error instanceof ApiError && error.status === DAILY_STALE_STATUS) void this.refreshDaily();
+      throw error;
+    } finally {
+      this.sendingDaily = this.sendingDaily.filter((each) => each !== request);
     }
+  }
+
+  /** What a filed run changes about the player, wherever they are by now. */
+  private recordFiling(request: DailyHandIn, response: SubmitResponse): void {
+    // Remember the filed sheet so returning from practice restores it.
+    // Only the tier that was filed. The other two are untouched — and their
+    // solutions must stay null, or filing the easy one would reveal them.
+    // And only on its own day: the next one can be read while this was out.
+    if (this.daily?.day === request.day) {
+      this.daily = {
+        ...this.daily,
+        // The run that just landed is what moves these, and the response is
+        // the only place the new values exist — `api.daily()` runs once a
+        // day. They used to be spent immediately on the masthead tallies, so
+        // nothing needed to keep them; with those gone and the front page
+        // naming the streak in its own sentence, not carrying them here left
+        // that sentence printing the number from before the solve. A player
+        // extending a 6-day streak was told it was 6, and a player starting
+        // one today was told to start one.
+        streak: response.streak,
+        totalSolved: response.totalSolved,
+        puzzles: this.daily.puzzles.map((entry) =>
+          entry.tier === response.tier
+            ? { ...entry, run: response.run, solution: response.solution }
+            : entry,
+        ),
+      };
+    }
+    // The server has just recorded a clear for this puzzle if the run solved
+    // it. Without this the gate it opens stays shut on the client — and before
+    // the card is drawn, which offers the Solutions the solve has just earned.
+    if (response.run.solved) {
+      this.cleared = new Set([...this.cleared, response.run.puzzleId]);
+    }
+    // The board of discoveries is on the front door, so it is refreshed
+    // whether or not the player is still here to be told about the line.
+    if (response.discovery?.isNew) void this.loadDiscoveries();
+    if (this.homeShowing) {
+      this.paintHome();
+      void this.loadLeaderboard();
+    }
+  }
+
+  // ── Solves the server has not answered for ─────────────────────────────────
+
+  /**
+   * Sends what is still unsent: everything, by itself, or the one the player
+   * asked for.
+   *
+   * By itself it is quiet until something is settled. Asked, it says what is
+   * happening, because somebody is watching the card.
+   */
+  private async sendUnsent(asked?: UnsentSolve): Promise<void> {
+    const filed: DailyTier[] = [];
+    const over: DailyTier[] = [];
+    for (const solve of asked ? [asked] : this.unsent.all()) {
+      const { request } = solve;
+      if (this.sendingDaily.some((each) => isSameHandIn(each, request))) continue;
+      // Settled by another run of this loop since it began. Not by another tab:
+      // this page has not heard the answer, and asking again is how it does.
+      if (!this.unsent.find(request.day, request.tier)) continue;
+      const elsewhere = this.unsent.isAnsweredElsewhere(request);
+      if (this.showsUnsent(request)) this.presentUnsent(solve, "sending");
+      try {
+        const response = await this.sendDaily(request, asked ? this.showReconnecting : undefined);
+        filed.push(request.tier);
+        const puzzle = this.sheet?.puzzle;
+        if (puzzle && this.showsUnsent(request)) this.showFiledRun(puzzle, response.run, response.solution);
+      } catch (error) {
+        const state = App.unsentState(error);
+        // Over by now, but it may have been filed in time from the other tab,
+        // which has told the player whichever it was.
+        const isAnswered = elsewhere && state === "over";
+        if (this.showsUnsent(request)) this.presentUnsent(solve, isAnswered ? "answered" : state);
+        if (isAnswered) continue;
+        if (state === "over") over.push(request.tier);
+        else if (asked || state === "refused") {
+          this.toast(error instanceof ApiError ? error.message : "Could not file the sheet");
+        }
+        // Nobody is there to answer for the rest either.
+        if (state === "waiting") break;
+      }
+    }
+    if (over.length > 0) {
+      this.toast(`That day is over, so your ${over.join(" and ")} solve was not saved`, LONG_TOAST_MS);
+    } else if (filed.length > 0) {
+      this.toast(
+        this.connection.practiceOnly ? this.guestResultNote() : `Filed your ${filed.join(" and ")} puzzle`,
+        LONG_TOAST_MS,
+      );
+    }
+  }
+
+  /** What a failure to send leaves a solve as. */
+  private static unsentState(error: unknown): "waiting" | "over" | "refused" {
+    if (!isFinalRefusal(error)) return "waiting";
+    return (error as ApiError).status === DAILY_STALE_STATUS ? "over" : "refused";
+  }
+
+  /**
+   * Whether the card on screen is this unsent solve's. By what it was put up
+   * over as well as by name: Home and every other screen leave the sheet where
+   * it was.
+   */
+  private showsUnsent(request: DailyHandIn): boolean {
+    const shown = this.unsentCard;
+    return (
+      shown !== null &&
+      isSameHandIn(shown.solve.request, request) &&
+      shown.sheet === this.sheet &&
+      shown.run === this.run &&
+      this.verdict.element.isConnected
+    );
+  }
+
+  /** A tier solved earlier whose solve is still to be sent: its card, not a fresh board. */
+  private showUnsentSolve(solve: UnsentSolve): void {
+    this.input.setGameInputEnabled(false);
+    this.stampBadge(true, `${solve.card.attack} / ${solve.card.targetAttack} attack`);
+    const sending = this.sendingDaily.some((each) => isSameHandIn(each, solve.request));
+    this.presentUnsent(solve, sending ? "sending" : "waiting");
+  }
+
+  /** The result card of a solve that is not on the board, saying so. */
+  private presentUnsent(
+    solve: UnsentSolve,
+    state: "sending" | "waiting" | "over" | "refused" | "answered",
+  ): void {
+    this.unsentCard = { solve, sheet: this.sheet, run: this.run };
+    const yet = this.connection.practiceOnly ? "Not checked yet." : "Not saved yet.";
+    if (state === "waiting" && this.unsent.isAnsweredElsewhere(solve.request)) {
+      const note = "This solve was sent from another tab. Send it again to see its result here.";
+      this.presentVerdict(solve.card, null, { offer: "send", note });
+      return;
+    }
+    const cards: Record<typeof state, Unsaved> = {
+      sending: { offer: "wait", note: `${yet} Sending it again…` },
+      waiting: {
+        offer: "send",
+        note: this.unsent.isStored(solve.request)
+          ? `${yet} This solve is kept in this browser, and is sent again when you are back online or next open the game.`
+          : `${yet} Keep this page open and send it again.`,
+      },
+      over: { offer: "replay", note: "Not saved. That day is over, so this solve no longer counts." },
+      refused: { offer: "retry", note: "Not saved. The server did not accept this solve." },
+      answered: { offer: "replay", note: "This solve was sent from another tab, and its day is now over." },
+    };
+    this.presentVerdict(solve.card, null, cards[state]);
+  }
+
+  /** What a guest is told about a result, which is judged and never kept. */
+  private guestResultNote(): string {
+    return this.connection.signIn
+      ? "Not saved — sign in with Discord to keep your results"
+      : "Not saved — guests' results are not kept";
   }
 
   /** The filed run's result, on the board it was played on. */
@@ -2185,9 +2485,10 @@ export class App {
   ): void {
     this.presentVerdict(this.toShareFields(snapshot, response.run), response.run);
     this.leaderboard.update(response.leaderboard, this.connection.player.id);
+    this.boardSheet = this.sheet;
     this.attachWalkthrough(puzzle, response.solution);
     if (this.connection.practiceOnly) {
-      this.toast(this.connection.signIn ? "Not saved — sign in with Discord to keep your results" : "Not saved — guests' results are not kept");
+      this.toast(this.guestResultNote());
       return;
     }
     if (response.discovery?.isNew) {
@@ -2213,17 +2514,75 @@ export class App {
     if (!response.isFirst && !retried) this.toast("Today's sheet was already filed");
   }
 
+  /** Whether the day on hand has ended, by this page's clock. */
+  private get dayIsOver(): boolean {
+    return this.daily !== null && Date.now() >= this.daily.resetsAt;
+  }
+
   /**
-   * Reads the day again, after the server said the one on screen is over.
+   * Reads the day again once the one on hand has ended, so that a page left open
+   * overnight does not go on offering yesterday's puzzles.
+   *
+   * Whether `daily` is fit to deal from is the answer. That is what the server
+   * last said and not what this clock says: a clock that runs ahead calls the
+   * day over early, and must not keep a player from it.
+   *
+   * @param asked somebody is waiting on it, so a failure a moment ago is worth
+   * trying again. The once-a-second tick leaves it a while.
+   */
+  private async renewDay(asked = false): Promise<boolean> {
+    if (!this.dayIsOver) return true;
+    const { at, answered } = this.dayAsked;
+    if (Date.now() - at < DAY_REREAD_MS && (answered || !asked)) return answered;
+    return this.refreshDaily();
+  }
+
+  /**
+   * Reads the day again, because it has ended or the server has said so. True
+   * once the server has answered.
    *
    * Quiet on failure: the old day stays, and the next filing — or the next
-   * time the activity is opened — asks again.
+   * look at it — asks again.
    */
-  private async refreshDaily(): Promise<void> {
+  private refreshDaily(): Promise<boolean> {
+    this.dayRead ??= this.readDay().finally(() => {
+      this.dayRead = null;
+    });
+    return this.dayRead;
+  }
+
+  private async readDay(): Promise<boolean> {
+    this.dayAsked = { at: Date.now(), answered: false };
     try {
-      this.daily = await this.connection.api.daily();
+      const daily = await this.connection.api.daily();
+      this.dayAsked = { at: Date.now(), answered: true };
+      // The same day again has nothing this page does not, and could be older
+      // than a filing that landed while it was on its way.
+      if (daily.day !== this.daily?.day) {
+        this.daily = daily;
+        this.dayTurned();
+      }
+      return true;
     } catch {
-      // The refusal has already been said; a second message would be noise.
+      // Whatever needed the day says so itself; a second message would be noise.
+      return false;
+    }
+  }
+
+  /**
+   * A new day has been read. Home takes it at once. A sheet on the board stays
+   * there: it carries its own day, and nobody has a puzzle taken from under
+   * them — but they are told, while there is still time not to spend on it.
+   */
+  private dayTurned(): void {
+    if (this.homeShowing) {
+      this.paintHome();
+      void this.loadLeaderboard();
+      return;
+    }
+    const phase = this.run?.snapshot().phase;
+    if (this.sheet?.scored && phase !== undefined && phase !== "solved") {
+      this.toast(DAY_ENDED, LONG_TOAST_MS);
     }
   }
 
@@ -2283,14 +2642,18 @@ export class App {
     void this.loadLeaderboard();
   }
 
-  private presentVerdict(fields: ShareFields, run: StoredRun | null): void {
+  /** @param unsaved said on the card when this is a solve the server has not filed. */
+  private presentVerdict(fields: ShareFields, run: StoredRun | null, unsaved?: Unsaved): void {
     // `cleared` is about the player, not this run: somebody replaying a puzzle
     // they cracked last month is still owed its solutions, and somebody who has
     // just failed one they have never solved is not.
     const id = this.sheet?.puzzle.id;
     this.verdict.update(fields, run, {
       scored: this.sheet?.scored ?? true,
-      cleared: id !== undefined && this.cleared.has(id),
+      // Or this very run did, filed before the page was last opened: `cleared`
+      // is empty until something has read the archive.
+      cleared: run?.solved === true || (id !== undefined && this.cleared.has(id)),
+      unsaved,
     });
     replaceChildren(this.hud.left, this.verdict.element, this.leaderboard.element);
     this.hud.showFinal(fields.attack, fields.targetAttack, fields.clears);
@@ -2439,10 +2802,19 @@ export class App {
   private async refreshCleared(): Promise<void> {
     try {
       const { cleared } = await this.connection.api.archive();
-      this.cleared = new Set(cleared);
+      this.takeCleared(cleared);
     } catch {
       // Whatever is known stays known.
     }
+  }
+
+  /**
+   * The server's list, which is the whole truth about anybody but a guest. It
+   * keeps nothing for them, so theirs is always empty and is added to what this
+   * visit has seen them solve rather than replacing it.
+   */
+  private takeCleared(cleared: readonly number[]): void {
+    this.cleared = new Set([...(this.connection.practiceOnly ? this.cleared : []), ...cleared]);
   }
 
   /**
@@ -2494,10 +2866,11 @@ export class App {
     }
   }
 
-  private async loadLeaderboard(): Promise<void> {
+  /** @param sheet one of the day's, to fill the panel beside its result as well. */
+  private async loadLeaderboard(sheet?: ScoredSheet): Promise<void> {
     if (this.connection.practiceOnly) return;
     try {
-      const { board, rush } = await this.connection.api.leaderboard();
+      const { day, board, rush, tierBoard } = await this.connection.api.leaderboard(sheet && this.dailyTier);
       const self = this.connection.player.id;
       // One call, two readers: the home screen shows the day whole, and the
       // panel beside a board shows the tier being played.
@@ -2506,10 +2879,22 @@ export class App {
       // busy the mode has been today, which is the one live number any of the
       // four rows there has and is worth no request of its own.
       this.home.setRush(rush);
-      // The verdict rail's panel wants per-run rows, which the day board no
-      // longer carries; it is refreshed from the submit response instead.
+      // The verdict rail's panel wants one tier's rows, which the day board
+      // does not carry, so they are asked for by name — and dropped if the
+      // player has moved on to another sheet since.
+      if (!sheet || this.sheet !== sheet) return;
+      if (day !== sheet.day || !tierBoard) {
+        this.leaderboard.say("That day is over, so its board is no longer shown here.");
+        return;
+      }
+      this.leaderboard.update(tierBoard, self);
+      this.boardSheet = sheet;
     } catch {
-      // The result card is still useful without the leaderboard.
+      // The result card is still useful without the leaderboard. The panel is
+      // open and empty, though, unless it already had this tier's rows.
+      if (sheet && this.sheet === sheet && this.boardSheet !== sheet) {
+        this.leaderboard.say("Could not read the leaderboard.");
+      }
     }
   }
 
@@ -2536,9 +2921,12 @@ export class App {
 
   private toggleLeaderboard(): void {
     if (this.needsAccount("see the leaderboard")) return;
+    const { sheet } = this;
     const showing = !this.leaderboard.element.hidden;
     this.leaderboard.setVisible(!showing);
-    if (!showing) void this.loadLeaderboard();
+    if (showing || !sheet?.scored) return;
+    if (this.boardSheet !== sheet) this.leaderboard.say("Reading…");
+    void this.loadLeaderboard(sheet);
   }
 
   /** The badge names what happened; the subtitle says how close it was. */
@@ -2660,7 +3048,17 @@ export class App {
     if (!snapshot) return;
     if (snapshot.phase === "solved" && this.sheet?.scored) return;
     if (snapshot.phase === "ready" || snapshot.phase === "playing") this.run?.restart();
-    else this.startRun();
+    else this.retrySheet();
+  }
+
+  /** Deals the sheet on the board again, unless its day ended while it was played. */
+  private retrySheet(): void {
+    if (this.sheet?.scored && this.daily && this.sheet.day !== this.daily.day) {
+      this.toast(DAY_ENDED);
+      this.showHome();
+      return;
+    }
+    this.startRun();
   }
 
   /** The draft on the board again, from the top. False when none is loaded. */
@@ -2683,6 +3081,9 @@ export class App {
 
   /** Frees the pointer capture and the last active run's frame loop. */
   dispose(): void {
+    window.removeEventListener("pagehide", this.onPageHide);
+    window.removeEventListener("online", this.onOnline);
+    document.removeEventListener("visibilitychange", this.onVisibility);
     this.pointerPlay.dispose();
     this.disposeActiveMode();
     // A timer outliving the app it was started in fires against a badge that
@@ -2728,6 +3129,9 @@ export class App {
     if (this.daily) {
       this.credits.setCountdown(formatCountdown(this.daily.resetsAt - Date.now()));
     }
+    // A hidden tab asks when it is looked at again, not at midnight with
+    // every other one.
+    if (document.visibilityState !== "hidden") void this.renewDay();
     this.updateNotice.refresh();
   }
 
@@ -2783,12 +3187,12 @@ export class App {
    * the attempt itself; whatever the attempt brings back speaks over it.
    */
   private readonly showReconnecting = (notice: RetryNotice): void => {
-    this.toast(RECONNECTING, notice.delayMs + TOAST_MS);
+    this.toast(notice.status === TOO_MANY_STATUS ? WAITING_ITS_TURN : RECONNECTING, notice.delayMs + TOAST_MS);
   };
 
   /** Takes "Reconnecting…" down once the hand-in it was about has landed. */
   private clearReconnecting(): void {
-    if (this.toastNode.textContent !== RECONNECTING) return;
+    if (![RECONNECTING, WAITING_ITS_TURN].includes(this.toastNode.textContent ?? "")) return;
     if (this.toastTimer) clearTimeout(this.toastTimer);
     this.toastTimer = null;
     this.toastNode.hidden = true;

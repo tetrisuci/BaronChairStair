@@ -25,6 +25,7 @@
 
 import { describe, expect, test } from "bun:test";
 import type { HandInOptions } from "../client/src/api";
+import type { SettingsStore } from "../client/src/settings";
 import { DEFAULT_DUEL_SETTINGS, type DuelEvent, type DuelView } from "../shared/duel";
 import { RUSH_DURATION_MS } from "../shared/rush";
 import { RUSH_GRACE_MS, RUSH_HAND_IN_MARGIN_MS } from "../client/src/game/rush";
@@ -41,6 +42,7 @@ import {
   panelCaptions,
   PLAYER,
   posts,
+  PROMPTS,
   proxyDown,
   reply,
   RUSH_TICKET,
@@ -191,6 +193,72 @@ describe("the rush hand-in", () => {
     await settle();
 
     expect(rushNote(booted.root)).toBe("Today's rush was already on the board, so this one was not filed.");
+  });
+});
+
+describe("a rush's own handling", () => {
+  test("is what it is handed in under, whatever it was changed to on the way", async () => {
+    const booted = await boot((request) => (request.path === "/api/rush/run" ? reply(200, rushFiled()) : reply(404, {})));
+    const inner = await startRush(booted);
+    const playedUnder = inner.rush!.handling;
+    const { settings } = booted.app as unknown as { settings: SettingsStore };
+    settings.update({ handling: { ...playedUnder, das: playedUnder.das + 60 } });
+    inner.restartForNewHandling();
+    expect(booted.toasts.at(-1)).toBe("Handling changed — it applies from your next rush");
+
+    inner.rush!.giveUp();
+    await settle();
+    expect(posts(booted.sent, "/api/rush/run")[0]?.body?.handling).toEqual({ ...playedUnder });
+  });
+});
+
+describe("skipping without a keyboard", () => {
+  const skipButton = (root: HTMLElement) =>
+    [...root.querySelectorAll("button")].find((each) => each.textContent === "Skip") as HTMLButtonElement;
+
+  test("the panel's button skips, and is shut once the skips are spent", async () => {
+    const booted = await boot((request) =>
+      request.path === "/api/rush/start"
+        ? reply(200, { ticket: RUSH_TICKET, ranked: true, day: 412, durationMs: RUSH_DURATION_MS, skips: 1, puzzles: PROMPTS.slice(0, 3) })
+        : reply(404, {}),
+    );
+    const inner = await startRush(booted);
+    expect(skipButton(booted.root).disabled).toBe(false);
+    skipButton(booted.root).click();
+    expect(inner.rush!.snapshot()).toMatchObject({ position: 2, skipsLeft: 0 });
+    expect(skipButton(booted.root).disabled).toBe(true);
+  });
+
+  test("and the intro names it", async () => {
+    const booted = await boot();
+    internals(booted.app).enterRush();
+    await settle();
+    expect(booted.root.querySelector(".rush__blurb")?.textContent).toContain("press Skip");
+  });
+});
+
+describe("what a rush that was not filed says", () => {
+  test("a practice run was only practice", async () => {
+    const booted = await boot((request) =>
+      request.path === "/api/rush/run" ? reply(200, { ...rushFiled(false), ranked: false }) : reply(404, {}),
+    );
+    const inner = internals(booted.app);
+    inner.enterRush();
+    await settle();
+    await inner.beginRush(true);
+    inner.rush!.giveUp();
+    await settle();
+    expect(rushNote(booted.root)).toBe("Practice run — nothing was filed.");
+  });
+
+  test("a run the server refused gives the reason, not the day's first run", async () => {
+    const booted = await boot((request) =>
+      request.path === "/api/rush/run" ? reply(408, { error: "That rush ran out of time" }) : reply(404, {}),
+    );
+    const inner = await startRush(booted);
+    inner.rush!.giveUp();
+    await settle();
+    expect(rushNote(booted.root)).toBe("Could not file it. That rush ran out of time");
   });
 });
 

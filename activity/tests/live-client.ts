@@ -279,6 +279,8 @@ export async function boot(
     guest: false,
     practiceOnly: false,
     signIn: null,
+    signInAgain: null,
+    noServer: false,
     signOut: null,
     openLink: () => undefined,
     ...given,
@@ -299,7 +301,7 @@ export async function boot(
 /** What the tests reach for inside the app. */
 export interface Internals {
   mode: PlayMode;
-  daily: { day: number; puzzles: readonly { tier: DailyTier; run: unknown }[] } | null;
+  daily: { day: number; resetsAt: number; puzzles: readonly { tier: DailyTier; run: unknown }[] } | null;
   cleared: ReadonlySet<number>;
   run: { snapshot(): RunSnapshot; tap(key: GameKey): void } | null;
   rush: RushSession | null;
@@ -309,7 +311,9 @@ export interface Internals {
   showHome(): void;
   showDailyTier(tier: DailyTier): void;
   openArchivePuzzle(id: number): Promise<void>;
+  openSolutions(id: number): Promise<void>;
   startRun(): void;
+  restartForNewHandling(): void;
   finishRun(snapshot: RunSnapshot, events: readonly unknown[]): Promise<void>;
   enterRush(): void;
   beginRush(practice: boolean): Promise<void>;

@@ -9,7 +9,8 @@
  * server's build is read off each response ({@link Api.onServerBuild}), and
  * the three hand-ins — the daily filing, the rush hand-in and the practice
  * clear — ask again through a restart ({@link withHandInRetries}). Nothing
- * else retries; every other call behaves exactly as it always did.
+ * else retries, but for one case: a session that has run out and can be replaced
+ * without asking anybody is, and the request goes again ({@link Api.renewWith}).
  */
 
 import type { ProfileStats } from "./ui/profile";
@@ -331,7 +332,12 @@ export interface SiteVisibility {
 }
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(
+    message: string,
+    readonly status: number,
+    /** How long a 429 asked to be left alone for, if it said. */
+    readonly retryAfterMs: number | null = null,
+  ) {
     super(message);
     this.name = "ApiError";
   }
@@ -354,15 +360,33 @@ export const HAND_IN_RETRY_DELAYS_MS: readonly number[] = [500, 1_000, 2_000, 3_
 /**
  * Whether a failed hand-in is worth sending again.
  *
- * Only when nobody answered: 0 is a connection that never completed (the
+ * When nobody answered: 0 is a connection that never completed (the
  * process was down), and 502, 503 and 504 are a proxy — cloudflared, nginx,
- * Discord's own — answering for a server that was not there. Everything else
- * is the server's considered answer. A 4xx cannot change by asking again, and
+ * Discord's own — answering for a server that was not there. And a 429, which
+ * is about the minute and not about the hand-in: a club on one network shares
+ * one address, and the limit counts addresses. Everything else is the server's
+ * considered answer. Any other 4xx cannot change by asking again, and
  * a 500 is a bug, where six retries are six copies of one log line and fifteen
  * seconds of "Reconnecting…" before the player learns what the first said.
  */
 export function isRetryableStatus(status: number): boolean {
-  return status === 0 || status === 502 || status === 503 || status === 504;
+  return status === 0 || status === TOO_MANY_STATUS || status === 502 || status === 503 || status === 504;
+}
+
+/** "Slow down a moment", which comes with how long the moment is. */
+export const TOO_MANY_STATUS = 429;
+
+/**
+ * The longest a 429 is waited out. The server's own window is a minute;
+ * anything asking for much longer is not that limiter, and the hand-in is
+ * better off kept than held open.
+ */
+const RETRY_AFTER_LIMIT_MS = 90_000;
+
+/** `Retry-After` in milliseconds, or null when it is absent or is a date, which this server never sends. */
+function retryAfterMs(response: Response): number | null {
+  const seconds = Number.parseInt(response.headers.get("Retry-After") ?? "", 10);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1_000 : null;
 }
 
 /** What a hand-in's caller hears about a retry it is about to make. */
@@ -371,7 +395,7 @@ export interface RetryNotice {
   readonly attempt: number;
   /** How long until it is sent. */
   readonly delayMs: number;
-  /** Why the last one failed: 0 for no connection, else the proxy's status. */
+  /** Why the last one failed: 0 for no connection, 429 for too many at once, else the proxy's status. */
   readonly status: number;
 }
 
@@ -400,18 +424,22 @@ const SYSTEM_CLOCK: RetryClock = {
 
 /**
  * How long to wait before the next attempt, or null to give up: past the
- * schedule, or out of time.
+ * schedule, or out of time. Never sooner than the server asked for.
  */
-function nextWait(retry: number, deadline: number | undefined, now: number): number | null {
-  const delay = HAND_IN_RETRY_DELAYS_MS[retry];
-  if (delay === undefined) return null;
+function nextWait(retry: number, error: ApiError, deadline: number | undefined, now: number): number | null {
+  const scheduled = HAND_IN_RETRY_DELAYS_MS[retry];
+  if (scheduled === undefined) return null;
+  const asked = error.status === TOO_MANY_STATUS ? (error.retryAfterMs ?? 0) : 0;
+  if (asked > RETRY_AFTER_LIMIT_MS) return null;
+  const delay = Math.max(scheduled, asked);
   if (deadline === undefined) return delay;
   const left = deadline - now;
   return left > 0 ? Math.min(delay, left) : null;
 }
 
 /**
- * Sends a hand-in, and sends it again while the server is restarting.
+ * Sends a hand-in, and sends it again while the server is restarting or has
+ * asked everybody at this address to slow down.
  *
  * Safe because all three hand-in routes already are: the daily filing upserts
  * on (day, player, tier), a rush is first-write-wins on (day, player), and a
@@ -433,7 +461,7 @@ export async function withHandInRetries<T>(
       return await send();
     } catch (error) {
       if (!(error instanceof ApiError) || !isRetryableStatus(error.status)) throw error;
-      const wait = nextWait(retry, options.deadline, clock.now());
+      const wait = nextWait(retry, error, options.deadline, clock.now());
       if (wait === null) throw error;
       options.onRetrying?.({ attempt: retry + 2, delayMs: wait, status: error.status });
       await clock.sleep(wait);
@@ -457,12 +485,20 @@ export interface ApiOptions {
   readonly clock?: RetryClock;
 }
 
+const SESSION_PATH = "/api/session";
+
 export class Api {
   private token: string | null = null;
   private latestBuild: string | null = null;
   private readonly buildListeners = new Set<(buildId: string) => void>();
   private readonly send: (url: string, init: RequestInit) => Promise<Response>;
   private readonly clock: RetryClock;
+  /** Gets a new session without asking anybody, or null where only the player can. */
+  private renew: (() => Promise<string | null>) | null = null;
+  /** The renewal under way, so requests refused together share one. */
+  private renewing: Promise<void> | null = null;
+  private readonly sessionOverListeners = new Set<() => void>();
+  private readonly sessionRenewedListeners = new Set<() => void>();
 
   constructor(
     private readonly prefix: string,
@@ -476,6 +512,49 @@ export class Api {
 
   setToken(token: string | null): void {
     this.token = token;
+  }
+
+  /**
+   * How to get a new session when this one runs out, without asking anybody; the
+   * refused request is then sent again with it. A guest is simply given one. A
+   * player's may be there already, from signing in again in another tab, and
+   * null says it is not.
+   */
+  renewWith(renew: () => Promise<string | null>): void {
+    this.renew = renew;
+  }
+
+  /**
+   * Hears that the server no longer honours this session. Every request from
+   * then on is refused, so this is about the page and not about whichever
+   * request met it first — and it is said here once, for all of them.
+   */
+  onSessionOver(listener: () => void): void {
+    this.sessionOverListeners.add(listener);
+  }
+
+  /** Hears that a session which ran out has been replaced, so requests are honoured again. */
+  onSessionRenewed(listener: () => void): void {
+    this.sessionRenewedListeners.add(listener);
+  }
+
+  /** Whether `spent`, which was just refused, has been replaced by a session worth trying. */
+  private async renewed(spent: string): Promise<boolean> {
+    if (this.token !== spent) return this.token !== null;
+    if (!this.renew) return false;
+    this.renewing ??= this.renew()
+      .then((token) => {
+        if (token === null || token === spent) return;
+        this.setToken(token);
+        for (const listener of this.sessionRenewedListeners) listener();
+      })
+      .finally(() => {
+        this.renewing = null;
+      });
+    // A failure to renew is the caller's failure: with no connection it is
+    // retryable, exactly as the request it stands in for would have been.
+    await this.renewing;
+    return this.token !== spent;
   }
 
   /**
@@ -533,9 +612,10 @@ export class Api {
     return `${scheme}//${window.location.host}${this.prefix}${path}?token=${token}`;
   }
 
-  private async request<T>(path: string, init?: RequestInit): Promise<T> {
+  private async request<T>(path: string, init?: RequestInit, again = false): Promise<T> {
     const headers = new Headers(init?.headers);
-    if (this.token) headers.set("Authorization", `Bearer ${this.token}`);
+    const { token } = this;
+    if (token) headers.set("Authorization", `Bearer ${token}`);
     if (init?.body) headers.set("Content-Type", "application/json");
 
     let response: Response;
@@ -550,12 +630,19 @@ export class Api {
     }
     this.noteBuild(response);
 
+    // Not the sign-in route: its 401 is about the code it was handed, and
+    // renewing a session by asking for one would never end.
+    if (response.status === 401 && token && path !== SESSION_PATH) {
+      if (!again && (await this.renewed(token))) return this.request<T>(path, init, true);
+      for (const listener of this.sessionOverListeners) listener();
+    }
+
     if (!response.ok) {
       const detail = await response
         .json()
         .then((body: { error?: string }) => body.error)
         .catch(() => null);
-      throw new ApiError(detail ?? `Request failed (${response.status})`, response.status);
+      throw new ApiError(detail ?? `Request failed (${response.status})`, response.status, retryAfterMs(response));
     }
     // Fetch resolves once the headers arrive. The connection can still fail
     // while reading a successful response, so that read belongs to the same
@@ -589,7 +676,7 @@ export class Api {
     expiresInMs?: number;
     guest: boolean;
   }> {
-    return this.request("/api/session", { method: "POST", body: JSON.stringify(body) });
+    return this.request(SESSION_PATH, { method: "POST", body: JSON.stringify(body) });
   }
 
   daily(): Promise<DailyResponse> {
@@ -620,12 +707,14 @@ export class Api {
     return this.request(`/api/rush/records?scope=${scope}`);
   }
 
-  leaderboard(): Promise<{
+  /** The day's board, and one tier's own when `tier` names it. */
+  leaderboard(tier?: DailyTier): Promise<{
     day: number;
     board: readonly DayBoardRow[];
     rush: readonly RushRun[];
+    tierBoard?: readonly StoredRun[];
   }> {
-    return this.request("/api/daily/leaderboard");
+    return this.request(`/api/daily/leaderboard${tier ? `?tier=${tier}` : ""}`);
   }
 
   discoveries(): Promise<{

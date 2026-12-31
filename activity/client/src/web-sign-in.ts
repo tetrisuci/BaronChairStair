@@ -17,7 +17,10 @@
  * launch signs in again. A reload is ordinary in a browser and must not send
  * the player back through Discord. It is the server's own signed token, good
  * for a day; Discord's access token never reaches this page. One near its end is
- * not picked up again: it would run out under a puzzle, and the solve with it.
+ * not picked up again, or it would soon run out under a puzzle. In a tab left
+ * open it still can: the solve is then kept (`unsent.ts`) and the page asks for
+ * a new sign-in. That may happen in another tab, as above, so a page whose
+ * session has run out looks here for a newer one of the same player's.
  */
 
 import type { PlayerProfile } from "./api";
@@ -123,6 +126,21 @@ export function readWebSession(): WebSession | null {
     return within(savedAt, expiresInMs * RESUME_WITHIN) ? { token, player, expiresInMs } : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * The server a session's results count for: null for none, undefined when the
+ * token does not say. Its payload is the server's, signed but not secret; read
+ * here only to tell the player, and the server never takes this page's word.
+ */
+export function sessionGuild(token: string): string | null | undefined {
+  try {
+    const payload = token.split(".")[0]!.replace(/-/g, "+").replace(/_/g, "/");
+    const { guildId } = JSON.parse(atob(payload)) as { guildId?: unknown };
+    return guildId === null || typeof guildId === "string" ? guildId : undefined;
+  } catch {
+    return undefined;
   }
 }
 

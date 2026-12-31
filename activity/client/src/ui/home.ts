@@ -66,6 +66,8 @@ export interface Home {
     streak: number,
     /** Puzzle ids opened today but not filed — see `started.ts`. */
     started: ReadonlySet<number>,
+    /** Tiers solved whose solve has not reached the server — see `unsent.ts`. */
+    unsent?: ReadonlySet<DailyTier>,
   ): void;
   /** Today's rushes, for the Rush row's one live number. */
   setRush(runs: readonly RushRun[]): void;
@@ -296,7 +298,7 @@ export function createHome(callbacks: HomeCallbacks): Home {
     mountBoard(...boards) {
       replaceChildren(side, ...boards);
     },
-    update(day, entries, streak, started) {
+    update(day, entries, streak, started, unsent) {
       dayNumber.textContent = `#${day}`;
       note.textContent = dayNote(entries, streak);
       // The hero is the first entry still playable, so it moves down the day as
@@ -308,6 +310,7 @@ export function createHome(callbacks: HomeCallbacks): Home {
           todaySheet(entry, {
             hero: index === heroIndex,
             started,
+            unsent,
             onPick: callbacks.onPick,
           }),
         ),

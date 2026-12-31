@@ -48,6 +48,8 @@ export interface AlternatesBrowser {
   update(rows: readonly AlternateRow[], selfId: string): void;
   /** The fetch failed. Says so only if there is nothing older on screen to keep. */
   failed(): void;
+  /** Nothing failed: a guest may not read these. `onSignIn` is null where there is no signing in. */
+  signedOut(onSignIn: (() => void) | null): void;
 }
 
 const DIRECTION_WORDS = {
@@ -193,6 +195,20 @@ export function createAlternates(
     },
     failed() {
       if (rows === null) count.textContent = "Could not read the alternate solutions.";
+    },
+    signedOut(onSignIn) {
+      count.textContent = onSignIn
+        ? "Sign in with Discord to see other players' solutions."
+        : "Open the activity in Discord to see other players' solutions.";
+      replaceChildren(
+        list,
+        onSignIn &&
+          el(
+            "div",
+            { class: "btnrow" },
+            el("button", { class: "btn btn--primary", text: "Sign in with Discord", on: { click: onSignIn } }),
+          ),
+      );
     },
   };
 }

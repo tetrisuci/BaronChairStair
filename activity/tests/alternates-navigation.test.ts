@@ -17,6 +17,7 @@ import { createMasthead } from "../client/src/ui/chrome";
 import { createHome } from "../client/src/ui/home";
 import { createSolutionsMenu } from "../client/src/ui/solutions-menu";
 import { createSolutionsPanel } from "../client/src/ui/solutions";
+import { createUnsentSolves } from "../client/src/unsent";
 import type { DailyTier } from "../shared/daily";
 import type { ArchiveListing, PuzzlePrompt, SolutionStep } from "../shared/puzzle";
 
@@ -119,6 +120,7 @@ function harness() {
     walkthrough: createSolutionsPanel(),
     solutionsMenu: createSolutionsMenu({ onOpen: () => {}, onClose: () => {} }),
     dailyBoard: { element: node() }, discoveryBoard: { element: node() },
+    leaderboard: { setVisible() {} }, unsent: createUnsentSolves(null),
     endBuilderRun() {}, startedToday: () => new Set(),
     loadDiscoveries: async () => {}, loadLeaderboard: async () => {},
     playSolution() {}, relayout() {}, toast: (message: string) => toasts.push(message),
