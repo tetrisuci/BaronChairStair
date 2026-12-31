@@ -10,7 +10,9 @@
  *   recorded and the bot keeps running. (Its process keeps its own directory;
  *   `prune` never removes a release a pm2 app runs from.)
  * - **Only when quiet**: ready, nothing in flight, no `/archive sync` running,
- *   and nothing handled for `botQuietSeconds`. `--now` skips the wait.
+ *   and nothing handled for `botQuietSeconds`. `--now` skips the wait, and so
+ *   does a bot still `starting`: it was never ready, so it can never be quiet,
+ *   and rolling back from a release that will not come up must not wait on it.
  * - **Never two copies.** pm2 deletes the old process, the deploy checks its
  *   pid is gone, and only then starts the new one. A bot pm2 does not list
  *   at all, but whose fresh status names a live pid, is running out of this
@@ -39,7 +41,7 @@ import { reportDone } from "./exec";
 import type { Context } from "./host";
 import { botStatusFile } from "./layout";
 import { findProcess, isOnline, pm2Delete, pm2List, pm2Save, pm2Start, type Pm2Process } from "./pm2";
-import { botOf, botQuiet, botReady, describeBotActivity, unusableReason } from "./readiness";
+import { botNeverReady, botOf, botQuiet, botReady, describeBotActivity, unusableReason } from "./readiness";
 import { changedFiles, requirePrepared, shortSha } from "./release";
 import { requireSharedFiles } from "./shared-files";
 import { loadState, moved, saveState, type DeployState } from "./state";
@@ -239,7 +241,10 @@ export async function switchBot(ctx: Context, sha: string, options: BotSwitchOpt
     return;
   }
 
-  if (running && !options.now && !(await waitForQuiet(ctx))) {
+  const neverReady = botNeverReady(botOf(ctx.host.readStatus(botStatusFile(ctx.layout))), ctx.host.clock.now());
+  if (running && !options.now && neverReady) {
+    ctx.host.out(`${name} has not been ready since it started; not waiting for it to be quiet`);
+  } else if (running && !options.now && !(await waitForQuiet(ctx))) {
     throw new DeployError(
       `${name} was not quiet within ${config.botQuietLimitMinutes} min; nothing was restarted. ` +
         "Try again later, or pass --now to restart it regardless.",

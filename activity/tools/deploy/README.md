@@ -122,9 +122,9 @@ bun run deploy <command>
 | `backup [<ref>]` | `VACUUM INTO shared/backups/<daily\|stats>-<UTC time>-<sha>.sqlite` from a read-only connection. Refuses to overwrite a file, and refuses if either database is not in `shared/`. |
 | `switch game <ref> [--allow-cold] [--force]` | The handover above. Timeouts: 90 s for the new slot to serve, then 5 s on one pid to show it stays up; `drainLimitMinutes` for the drain (progress every 30 s, saying "status stale" when the old slot has stopped writing). At the limit the old slot is stopped anyway, which ends its remaining matches with a "restarted" notice. If its process exits, or pm2 restarts it, mid-drain, it is stopped at once. If the new slot's process exits, or pm2 restarts it, mid-drain, or it does not serve again within 30 s once the drain is over, the switch stops with exit 1 and leaves the old slot running. Run again on the release `state.json` already records, it finishes an interrupted switch (*If a switch is interrupted*), and starts a slot if pm2 runs none on it. |
 | `switch site <ref> [--force]` | Delete; refuse, with nothing started, if anything still answers the site's port after 10 s; start; wait up to 60 s for `/health` to answer `ok: true`; then confirm through pm2 that the new app runs from the target release's `activity/`, is `online` on a live pid and on the same pid 5 s later. A same-release rerun skips replacement only when pm2 runs that release, and repeats the health and pid checks before saving. A failed check leaves the new app in pm2 for its logs, runs no `pm2 save`, keeps `rollback site` recorded, and says how to find what holds the port (`ss -ltnp`, `lsof`). |
-| `switch bot <ref> [--now] [--force]` | If no `botFiles` file differs from the bot's release, first checks that the running build's bot files still match and it is ready steadily, then records the new release without restarting. Otherwise waits up to `botQuietLimitMinutes` for quiet, deletes the old bot, checks its pid is gone, starts the new one and waits up to 120 s for `ready` on the new build. Success requires a fresh ready heartbeat from the live, online pm2 pid and the same ready pid 5 s later, including on a same-release rerun. A bot pm2 does not run — stopped, errored or gone — is started, even on the release `state.json` already records. Refuses, changing nothing, when pm2 lists no bot but a fresh `shared/run/bot.json` names a live pid: a bot running out of this pm2's sight. |
+| `switch bot <ref> [--now] [--force]` | If no `botFiles` file differs from the bot's release, first checks that the running build's bot files still match and it is ready steadily, then records the new release without restarting. Otherwise waits up to `botQuietLimitMinutes` for quiet (not for a bot still `starting` with nothing in flight, which was never ready and never can be quiet), deletes the old bot, checks its pid is gone, starts the new one and waits up to 120 s for `ready` on the new build. Success requires a fresh ready heartbeat from the live, online pm2 pid and the same ready pid 5 s later, including on a same-release rerun. A bot pm2 does not run — stopped, errored or gone — is started, even on the release `state.json` already records. Refuses, changing nothing, when pm2 lists no bot but a fresh `shared/run/bot.json` names a live pid: a bot running out of this pm2's sight. |
 | `deploy <ref> [--allow-cold] [--now] [--force]` | `prepare`, `backup`, then switch the game, the site and the bot. Stops at the first failure, saying what already moved and the `rollback` commands that move it back. It does not pause for the guides' checks between switches: see *A deploy, in the guides' order*. |
-| `rollback game [--allow-cold]`, `rollback site`, `rollback bot [--now]` | Switches the app to the release `state.json` recorded as its previous one, with the same checks. Code goes back; data does not — that is what the backups are for. |
+| `rollback game [--allow-cold]`, `rollback site`, `rollback bot [--now]` | Switches the app to the release `state.json` recorded as its previous one, with the same checks. Code goes back; data does not — that is what the backups are for (*Restoring a database from a backup*). After a bot that did not come up, use `rollback bot --now`, as the failed switch prints. |
 | `status [--wait-quiet [--timeout <minutes>]]` | One line per app. `--wait-quiet` waits (`--timeout`, default `botQuietLimitMinutes`) until no duel is in a match, no rush can still be handed in, and the bot is quiet; exit 1 if the time runs out. |
 | `ecosystem` | Rewrite `shared/ecosystem.config.cjs` from `state.json`. |
 | `prune [--keep <n>]` | Remove release worktrees beyond the newest `n` (default `keepReleases`), never one `state.json` names (current or previous), one a pm2 app runs from, or the one the tool runs from. `git worktree remove` takes each with its links (a link, never what it points at), then its marker goes. One git refuses — a locked worktree — is left whole, still prepared; one git gave up on part-way loses its marker, so nothing switches to what is left. |
@@ -147,9 +147,11 @@ Flags:
   back. Prefer the first-time migration's way: `pm2 stop` the old game
   yourself at a quiet hour, and switch with nothing running.
 - `--now`: switch the bot without waiting for quiet. Required when the running
-  bot writes no status file.
+  bot writes no status file, and right for one that did not come up: a bot
+  that is not ready is never quiet.
 - `--force`: switch even when the app already runs that release (for the game,
-  a restart that drops no duel), or the bot's files did not change.
+  a restart that drops no duel, and the way to load an edited
+  `shared/activity.env`), or the bot's files did not change.
 
 A flag the command does not take (`switch bot main --timeout 5`,
 `prune --force`) is refused with exit 2, never ignored. `--config` and
@@ -396,6 +398,62 @@ names both ways back:
 - **Roll back.** `pm2 stop <the new slot>`, then `bun run deploy rollback
   game`: it starts that slot on the previous release beside the old one,
   and only then finishes the old one's drain.
+
+## Restoring a database from a backup
+
+**A restore throws away everything filed since the backup**: results, sign-ins,
+submissions, the record of what each day dealt. It is the owner's decision, not
+a step in a rollback — code goes back without it. Report first, and restore only
+when told to.
+
+SQLite keeps recent writes in a `-wal` file beside the database, and replays it
+over whatever database it finds there. A backup copied in beside a `-wal` left
+by a crash is therefore corrupted by it, and the game does not start. So the old
+three files move away together, with nothing running, before the copy goes in.
+
+These are the steps for `daily.sqlite`, which the game, the site and the bot's
+`/archive sync` all open. On the box, as the user that owns pm2's daemon:
+
+1. **Note the names, and take what is there now.** `bun run deploy status` says
+   which game slot is live (`pm2 ls`, on a box not migrated); `status --wait-quiet` waits for a moment when nobody
+   is mid-match and no sync runs. Pick the backup, `shared/backups/daily-<UTC time>-<sha>.sqlite`.
+   If the database still opens, `bun run deploy backup` first.
+2. **Stop everything that opens it**, by name, never `all`:
+
+   ```sh
+   pm2 stop <the site>
+   pm2 stop <the bot>
+   pm2 stop <the live game slot>       # and the other slot, if one is still draining
+   ```
+
+3. **Move the old files aside, together, and copy the backup in.** Outside any
+   checkout, because they hold players' data:
+
+   ```sh
+   DB=~/bcs/shared/daily.sqlite        # on a box not migrated: the file DATABASE_PATH names, or activity/data/daily.sqlite
+   BACKUP=<the backup's absolute path>
+   ASIDE=~/before-restore-$(date -u +%Y-%m-%d-%H%M%S)
+   lsof "$DB"                          # must print nothing: something still has it open otherwise
+   mkdir -m 700 "$ASIDE"
+   for s in "" -wal -shm; do [ -e "$DB$s" ] && mv -n "$DB$s" "$ASIDE/"; done
+   ls "$DB" "$DB-wal" "$DB-shm"        # must find none of the three
+   cp -p "$BACKUP" "$DB"
+   bun -e 'const { Database } = require("bun:sqlite"); console.log(new Database(process.argv[1], { readonly: true }).query("PRAGMA integrity_check").all())' "$DB"
+   ```
+
+   The last line must print `integrity_check: "ok"` and nothing else. If it does
+   not, stop: that backup is damaged too, and the old files are in `$ASIDE`.
+4. **Start the game first**, `pm2 start <the live game slot>`, and check it
+   (`activity/DEPLOY.md`, *Verification*); then `pm2 start <the site>` and
+   `pm2 start <the bot>`.
+
+Keep `$ASIDE` until the owner says it can go. Puzzles synced since the backup
+come back with the next sync. A day dealt since then is dealt again from the
+pool as it is now, and may not get the same puzzles.
+
+`stats.db` goes the same way, with only the bot to stop, from `stats-….sqlite`.
+An older one has forgotten the recaps posted since, so a recap can post twice:
+restore it only when it is itself damaged.
 
 ## Known limits
 

@@ -775,11 +775,15 @@ When only the site is wrong, take it down and report it instead.
 
 ## Restoring the game's database from a backup
 
-Stop the site first and start it last:
+The steps are the deploy tool's,
+[*Restoring a database from a backup*](../tools/deploy/README.md#restoring-a-database-from-a-backup),
+on a migrated box or not. Follow them whole: a backup copied over the database beside
+a leftover `-wal` is corrupted by it. The site's part is to stop first, and to start
+only once the game is up on the restored file:
 
 ```sh
 pm2 stop puzzle-db        # under systemd: sudo systemctl stop puzzle-db
-# ... restore the game's database and start the game ...
+# ... every step there, through starting the game ...
 pm2 start puzzle-db       # under systemd: sudo systemctl start puzzle-db
 ```
 

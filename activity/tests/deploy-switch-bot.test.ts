@@ -12,6 +12,7 @@ import type { BotStatus } from "../shared/runtime-status";
 import { assignedNames } from "../tools/deploy/bot-env";
 import { botStatusFile } from "../tools/deploy/layout";
 import { botQuiet } from "../tools/deploy/readiness";
+import { rollback } from "../tools/deploy/deploy";
 import { switchBot } from "../tools/deploy/switch-bot";
 import { BOT, FakeBox, NEW, OLD, START, botStatus, cleanUpBoxes } from "./deploy-harness";
 
@@ -245,6 +246,55 @@ describe("a bot whose files changed", () => {
     expect(box.now - before).toBeGreaterThanOrEqual(5_000);
     expect(box.pm2Mutations()).toEqual([["save"]]);
     expect(box.readState().bot).toEqual({ release: NEW, previous: OLD });
+  });
+});
+
+/*
+ * The way back is printed for a bot that did not come up, and such a bot can
+ * never be quiet. Both the printed command and the plain one have to work at
+ * once, not after botQuietLimitMinutes of an outage.
+ */
+describe("rolling back from a release that never became ready", () => {
+  /** NEW was switched to and is stuck: `state` is all it ever reports. */
+  async function stuckBox(state: BotStatus["state"], fields: Partial<BotStatus> = {}): Promise<{ box: FakeBox; hint: string }> {
+    const box = botBox();
+    const comesUp = box.onStart;
+    box.onStart = (_name, app, pid) => {
+      box.setStatus(botStatusFile(box.layout), (now) =>
+        botStatus({ pid, buildId: app.env.BUILD_ID!, updatedAt: now, state, ...fields }),
+      );
+    };
+    const error = await switchBot(box.context(), NEW, OPTIONS).catch((caught: unknown) => caught);
+    box.onStart = comesUp;
+    box.calls.length = 0;
+    return { box, hint: (error as Error).message };
+  }
+
+  const ROLLBACK = { force: false, now: false, allowCold: false };
+  const RESTARTED = (box: FakeBox) => [["delete", BOT], ["start", box.layout.ecosystem, "--only", BOT], ["save"]];
+
+  test("a bot stuck starting is replaced without waiting for quiet", async () => {
+    const { box } = await stuckBox("starting");
+    const began = box.now;
+    await rollback(box.context(), "bot", ROLLBACK);
+    expect(box.now - began).toBeLessThan(60_000);
+    expect(box.pm2Mutations()).toEqual(RESTARTED(box));
+    expect(box.readState().bot.release).toBe(OLD);
+  });
+
+  test("the printed command says --now, which works for one that is stopping over and over too", async () => {
+    const { box, hint } = await stuckBox("stopping");
+    expect(hint).toContain("`bun run deploy rollback bot --now`");
+    const began = box.now;
+    await rollback(box.context(), "bot", { ...ROLLBACK, now: true });
+    expect(box.now - began).toBeLessThan(60_000);
+    expect(box.pm2Mutations()).toEqual(RESTARTED(box));
+  });
+
+  test("a bot still starting but mid-command is waited for all the same", async () => {
+    const { box } = await stuckBox("starting", { inflight: 1 });
+    await expect(rollback(box.context(), "bot", ROLLBACK)).rejects.toThrow(/not quiet/);
+    expect(box.pm2Mutations()).toEqual([]);
   });
 });
 

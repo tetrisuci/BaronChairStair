@@ -221,6 +221,16 @@ class AnybodyMaySync(Callback):
         await CALLBACK(Interaction(User(1001)))
         self.assertEqual(self.reloads, 0)
 
+    async def test_a_refused_sheet_does_not_reload(self):
+        # Nothing was written, and a reload's reply would open with "Published".
+        async def refused(dry_run, by, cwd=None, on_start=None):
+            on_start()
+            return 3, "The sheet's \"Puzzles\" tab does not look right"
+
+        archive_commands.run_sync = refused
+        await CALLBACK(Interaction(User(1001)))
+        self.assertEqual(self.reloads, 0)
+
 
 class OnceEveryTenMinutes(Callback):
     async def test_a_second_sync_inside_the_window_is_refused(self):
@@ -434,6 +444,15 @@ class ReadingTheResult(unittest.TestCase):
         self.assertIn("would not write", archive_commands.verdict(1, dry_run=False))
         self.assertIn("failed", archive_commands.verdict(-1, dry_run=False))
 
+    def test_a_refused_sheet_sends_somebody_to_the_sheet(self):
+        # Not to a terminal: the tool wrote nothing, and what it printed says
+        # which tab or column to put right.
+        for dry_run in (False, True):
+            said = archive_commands.verdict(3, dry_run=dry_run)
+            self.assertIn("Nothing was written", said)
+            self.assertIn("spreadsheet", said)
+            self.assertNotIn("terminal", said)
+
     def test_a_dry_run_says_it_wrote_nothing(self):
         self.assertIn("nothing left over", archive_commands.verdict(0, dry_run=True))
 
@@ -480,7 +499,7 @@ class ReportingADryRun(unittest.TestCase):
     def test_no_verdict_claims_a_write_during_a_dry_run(self):
         # The option's whole promise is that nothing was written, so a caption
         # reading "Synced" under it is the one sentence it must never produce.
-        for code in (0, 1, 2, -1):
+        for code in (0, 1, 2, 3, -1):
             said = archive_commands.verdict(code, dry_run=True)
             self.assertNotIn("Synced", said, f"exit {code} claims a write")
 

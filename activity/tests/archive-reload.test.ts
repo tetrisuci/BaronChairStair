@@ -269,3 +269,70 @@ describe("nobody mid-game can tell", () => {
     expect(archive.puzzles).toBe(before);
   });
 });
+
+/*
+ * What a sync of a sheet with no metadata tab used to leave behind: every
+ * published row unrated and by "unknown", so no day has an easy puzzle. The
+ * archive loads at module scope, so throwing over it kept the game down until
+ * somebody repaired the database by hand.
+ */
+describe("published rows that leave a tier empty", () => {
+  const onlyPublished = 5010;
+
+  function wreck(): void {
+    publish(...club.map((puzzle) => ({ ...puzzle, solution: [] })), fresh(onlyPublished, "easy"));
+    store.archiveReader.run("UPDATE archive_puzzles SET difficulty = 0, author = 'unknown', set_name = NULL");
+  }
+
+  test("do not stop a start: the file's metadata fills in, and no id is lost", () => {
+    wreck();
+    store.close();
+
+    expect(() => start()).not.toThrow();
+
+    for (const puzzle of club) {
+      const { title, author, difficulty, set } = archive.get(puzzle.id)!;
+      expect({ title, author, difficulty, set }).toEqual({
+        title: puzzle.title,
+        author: puzzle.author,
+        difficulty: puzzle.difficulty,
+        set: puzzle.set,
+      });
+    }
+    // Still there, though the file has never heard of it: a pinned day may name it.
+    expect(archive.get(onlyPublished)).toBeDefined();
+    expect(DAILY_TIERS.map((tier) => schedule.forDay(today()).puzzles[tier].id)).not.toContain(undefined);
+  });
+
+  test("keep the published board, which is what runs are scored against", () => {
+    const model = club[0]!;
+    wreck();
+    store.archiveReader.run("UPDATE archive_puzzles SET target_attack = 99 WHERE id = ?", [model.id]);
+    store.close();
+
+    start();
+
+    expect(archive.get(model.id)?.targetAttack).toBe(99);
+    expect(archive.get(model.id)?.difficulty).toBe(model.difficulty);
+  });
+
+  test("are refused by a reload, which has a better pool already running", () => {
+    const serving = archive.puzzles;
+    wreck();
+
+    expect(() => reload()).toThrow(/no easy/);
+
+    expect(archive.puzzles).toBe(serving);
+  });
+
+  test("are replaced by a reload once a good sync has repaired them", () => {
+    wreck();
+    store.close();
+    start();
+    publish(...club.map((puzzle) => ({ ...puzzle, solution: [], title: `fixed ${puzzle.id}` })));
+
+    expect(() => reload()).not.toThrow();
+
+    expect(archive.get(club[0]!.id)?.title).toBe(`fixed ${club[0]!.id}`);
+  });
+});
