@@ -296,19 +296,36 @@ export class DuelClient {
     }
   }
 
-  private startRound(puzzle: PuzzlePrompt, position: number): void {
+  /** `resets` and `startedAt` are for a puzzle dealt again, which keeps its tally and its clock. */
+  private startRound(
+    puzzle: PuzzlePrompt,
+    position: number,
+    resets = 0,
+    startedAt = Date.now(),
+  ): void {
     this.disposeRun();
     this.claimed = false;
     this.position = position;
-    this.run = new PuzzleRun(puzzle, this.handling, {
-      onFrame: (view, snapshot) => {
-        this.callbacks.onFrame(view, snapshot);
-        this.reportProgress(snapshot);
+    const run = new PuzzleRun(
+      puzzle,
+      this.handling,
+      {
+        onFrame: (view, snapshot) => {
+          // A run that solves inside its own frame draws once more after
+          // `onFinish` returns. If that dealt the puzzle again, the late frame
+          // is the old solved board, and it would cover the new one.
+          if (this.run !== run) return;
+          this.callbacks.onFrame(view, snapshot);
+          this.reportProgress(snapshot);
+        },
+        onLock: () => undefined,
+        onFinish: (snapshot, events) => this.settle(puzzle, snapshot, events),
       },
-      onLock: () => undefined,
-      onFinish: (snapshot, events) => this.settle(snapshot, events),
-    });
-    this.run.renderOnce();
+      resets,
+      startedAt,
+    );
+    this.run = run;
+    run.renderOnce();
   }
 
   /**
@@ -318,7 +335,11 @@ export class DuelClient {
    * Restarting costs the seconds it costs, which is the same price the
    * opponent pays for their own mistakes.
    */
-  private settle(snapshot: RunSnapshot, events: readonly InputEvent[]): void {
+  private settle(
+    puzzle: PuzzlePrompt,
+    snapshot: RunSnapshot,
+    events: readonly InputEvent[],
+  ): void {
     if (snapshot.phase !== "solved") {
       this.run?.restart();
       return;
@@ -327,9 +348,15 @@ export class DuelClient {
     const claim: DuelCommand = { type: "claim", position: this.position, events };
     // The server closes the socket on a frame this long, and a closed socket is
     // a forfeit. Losing the attempt is the smaller loss, so that is the one taken.
+    // A new run rather than a restart: a solved run refuses to restart.
     if (JSON.stringify(claim).length > DUEL_FRAME_BYTES_MAX) {
       this.callbacks.onError("That attempt was too long to check. Try the puzzle again.");
-      this.run?.restart();
+      this.startRound(
+        puzzle,
+        this.position,
+        snapshot.resets + 1,
+        Date.now() - snapshot.elapsedMs,
+      );
       return;
     }
     this.claimed = true;
