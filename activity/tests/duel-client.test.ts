@@ -16,7 +16,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { DuelClient } from "../client/src/game/duel";
-import type { DuelEvent, DuelView } from "../shared/duel";
+import { DUEL_FRAME_BYTES_MAX, type DuelEvent, type DuelView } from "../shared/duel";
 import { type Puzzle, toPrompt } from "../shared/puzzle";
 import { DEFAULT_HANDLING } from "../shared/tetris/handling";
 
@@ -92,5 +92,43 @@ describe("a round is put on screen before it is drawn", () => {
       duel,
     });
     expect(calls).toEqual(["rush"]);
+  });
+});
+
+describe("a solve whose log the server would not take", () => {
+  /** A client in a round, with its socket and its run's ending within reach. */
+  function solving() {
+    const { calls, client } = trace();
+    const sent: string[] = [];
+    const inner = client as unknown as {
+      socket: unknown;
+      settle(snapshot: { phase: string }, events: readonly unknown[]): void;
+    };
+    inner.socket = { readyState: WebSocket.OPEN, send: (frame: string) => sent.push(frame) };
+    deliver(client, { type: "round", round: 1, puzzle: prompt, endsAt: Date.now() + 60_000, duel });
+    sent.length = 0;
+    const solve = (events: number) =>
+      inner.settle(
+        { phase: "solved" },
+        Array.from({ length: events }, (_, frame) => ({
+          frame,
+          type: "keydown",
+          data: { key: "moveLeft", subframe: 0 },
+        })),
+      );
+    const claims = () => sent.filter((frame) => frame.startsWith('{"type":"claim"'));
+    return { calls, claims, solve };
+  }
+
+  test("costs the attempt, not the match: it is not sent, and the puzzle can be tried again", () => {
+    const { calls, claims, solve } = solving();
+    solve(10_000);
+    expect(claims()).toHaveLength(0);
+    expect(calls).toContain("error");
+
+    // And the next solve still counts.
+    solve(1_500);
+    expect(claims()).toHaveLength(1);
+    expect(claims()[0]!.length).toBeLessThan(DUEL_FRAME_BYTES_MAX);
   });
 });

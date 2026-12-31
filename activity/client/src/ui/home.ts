@@ -174,7 +174,7 @@ function waysPanel(callbacks: HomeCallbacks): Ways {
       "div",
       { class: "home__ways-grid" },
       row("Rush", "Five minutes, as many as you can", callbacks.onRush, rushMeta),
-      row("1v1", "Play somebody in this server", callbacks.onDuel),
+      row("1v1", "Race somebody on the same puzzles", callbacks.onDuel),
       row("Explore", "The whole archive", callbacks.onExplore),
       row("Build", "Lay out a board and get a puzzle code", callbacks.onBuild),
     ),

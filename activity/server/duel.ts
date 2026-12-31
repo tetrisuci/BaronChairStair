@@ -49,6 +49,7 @@ import { GUEST_REFUSAL, isPracticeGuest } from "./guest";
 import { type GoingAway, sendAway } from "./going-away";
 import {
   DUEL_CLAIM_GRACE_MS,
+  DUEL_FRAME_BYTES_MAX,
   DUEL_INTERMISSION_MS,
   DUEL_LOBBY_TTL_MS,
   DUEL_PLAYERS,
@@ -71,8 +72,15 @@ import { isRushEligible, RUSH_SKIPS, rushSequence } from "../shared/rush";
 import { type Handling, sanitizeHandling } from "../shared/tetris/handling";
 import { type InputEvent, InvalidRunError, parseInputLog, verifyRun } from "../shared/tetris/verify";
 
-/** Frames larger than this never reach a handler. */
-export const MAX_FRAME_BYTES = 64 * 1024;
+/**
+ * Frames larger than this are read only as claims, and paid for as claims.
+ *
+ * A claim carries a log and may run to {@link DUEL_FRAME_BYTES_MAX}, past which
+ * the socket closes. Nothing else a client sends comes near this, so a longer
+ * frame is charged to {@link CLAIM_LIMIT} before it is parsed: the room a long
+ * log needs is not room to flood with.
+ */
+export const CHATTER_FRAME_BYTES = 64 * 1024;
 
 /**
  * Bun pings a quiet socket at half this and closes at exactly this when no pong
@@ -100,8 +108,17 @@ export const CLAIM_LIMIT = 12;
 /** Lobbies one player may have open at once. */
 const MAX_OPEN_PER_PLAYER = 3;
 
-/** How many lobbies a welcome lists. */
+/** How many lobbies one list carries. */
 const LOBBY_LIST_SIZE = 20;
+
+/**
+ * How long a change to the open rooms waits before everybody is told.
+ *
+ * One list goes to every player looking for a room, so without this a host
+ * dragging a rule, or a client opening and leaving in a loop, would be repeated
+ * to all of them at the rate it was sent.
+ */
+const LOBBY_NEWS_DELAY_MS = 200;
 
 interface Seat {
   readonly player: PlayerProfile;
@@ -289,6 +306,35 @@ function openLobbies(session: Session): DuelView[] {
   return out;
 }
 
+/** Guilds whose open rooms have changed since anybody was told. */
+const lobbyNews = new Map<string | null, ReturnType<typeof setTimeout>>();
+
+/**
+ * Tells everybody still looking for a room in this guild which are open now.
+ *
+ * Called wherever a lobby opens, fills, changes its rules or goes. Two people
+ * waiting on the 1v1 screen is how a match is usually found, and a list sent
+ * only on connecting left each of them reading that nobody was there.
+ *
+ * Whoever is in a room or a match is left out; {@link handle} sends them a list
+ * of their own when they leave it.
+ */
+function announceLobbies(guildId: string | null): void {
+  if (lobbyNews.has(guildId)) return;
+  const timer = setTimeout(() => {
+    lobbyNews.delete(guildId);
+    // Everybody not in a match is being sent to another process, with other rooms.
+    if (goingAway) return;
+    for (const socket of socketsByPlayer.values()) {
+      const { session, duelId } = socket.data;
+      if (session.guildId !== guildId) continue;
+      if (isUnfinished(duelId ? duels.get(duelId) : undefined)) continue;
+      send(socket, { type: "lobbies", open: openLobbies(session) });
+    }
+  }, LOBBY_NEWS_DELAY_MS);
+  lobbyNews.set(guildId, timer);
+}
+
 // ── Rounds ───────────────────────────────────────────────────────────────────
 
 /**
@@ -376,7 +422,9 @@ function endRound(duel: Duel, winnerId: string | null, reason: RoundEnd): void {
   });
 
   if (last) {
-    finish(duel, decided?.player.id ?? null, reason);
+    // Expired rounds can use the match up before anybody reaches the majority.
+    // The player who is ahead then has won it; only level scores are a draw.
+    finish(duel, decided?.player.id ?? leaderOf(duel), reason);
     return;
   }
 
@@ -652,15 +700,15 @@ function skipRushPuzzle(duel: Duel, seat: Seat): void {
   advanceRush(duel, seat);
 }
 
-/** Most solves takes it; equal counts is a draw. */
-function rushLeader(duel: Duel): string | null {
+/** Whoever has the higher score, in either mode; level scores are a draw. */
+function leaderOf(duel: Duel): string | null {
   const [first, second] = [...duel.seats].sort((a, b) => b.score - a.score);
   if (!first) return null;
   return second && second.score === first.score ? null : first.player.id;
 }
 
 function endRushMatch(duel: Duel): void {
-  finish(duel, rushLeader(duel), "expired");
+  finish(duel, leaderOf(duel), "expired");
 }
 
 // ── Rematches ────────────────────────────────────────────────────────────────
@@ -743,7 +791,8 @@ function requirePlayableRules(input: unknown): DuelSettings {
   return settings;
 }
 
-function handle(socket: ServerWebSocket<SocketData>, command: DuelCommand): void {
+/** `paid` is whether {@link readCommand} has already charged the claim budget. */
+function handle(socket: ServerWebSocket<SocketData>, command: DuelCommand, paid: boolean): void {
   const { session } = socket.data;
   const current = socket.data.duelId ? duels.get(socket.data.duelId) : undefined;
 
@@ -774,6 +823,7 @@ function handle(socket: ServerWebSocket<SocketData>, command: DuelCommand): void
       duels.set(duel.id, duel);
       socket.data.duelId = duel.id;
       send(socket, { type: "duel", duel: view(duel) });
+      announceLobbies(duel.guildId);
       return;
     }
 
@@ -789,6 +839,7 @@ function handle(socket: ServerWebSocket<SocketData>, command: DuelCommand): void
       duel.seats.push(takeSeat(session.player, socket, sanitizeHandling(command.handling)));
       socket.data.duelId = duel.id;
       broadcast(duel, { type: "duel", duel: view(duel) });
+      announceLobbies(duel.guildId);
       return;
     }
 
@@ -814,6 +865,7 @@ function handle(socket: ServerWebSocket<SocketData>, command: DuelCommand): void
       // state no reader of this duel should ever be able to observe.
       current.settings = requirePlayableRules(command.settings);
       broadcast(current, { type: "duel", duel: view(current) });
+      announceLobbies(current.guildId);
       return;
     }
 
@@ -840,7 +892,7 @@ function handle(socket: ServerWebSocket<SocketData>, command: DuelCommand): void
 
     case "claim": {
       if (!current || current.phase !== "playing") return;
-      if (!withinClaimRate(socket)) throw new InvalidRunError("Too many claims at once");
+      if (!paid && !withinClaimRate(socket)) throw new InvalidRunError("Too many claims at once");
       if (current.settings.mode !== "rush") {
         // Between rounds there is no round to claim. Refused out loud rather
         // than dropped, so a claim that lost the race is told it lost — and so
@@ -882,6 +934,8 @@ function handle(socket: ServerWebSocket<SocketData>, command: DuelCommand): void
     case "leave": {
       if (current) depart(current, session.player.id);
       socket.data.duelId = null;
+      // Back to looking for a room, with whatever list they had before this one.
+      send(socket, { type: "lobbies", open: openLobbies(session) });
       return;
     }
   }
@@ -911,6 +965,7 @@ function releaseFinished(socket: ServerWebSocket<SocketData>, duel: Duel | undef
 /** A player left, by command or because their socket closed. */
 function depart(duel: Duel, playerId: string, cause: "leave" | "disconnect" = "leave"): void {
   if (duel.phase === "lobby") {
+    announceLobbies(duel.guildId);
     duel.seats = duel.seats.filter((seat) => seat.player.id !== playerId);
     if (duel.seats.length === 0 || duel.hostId === playerId) {
       duels.delete(duel.id);
@@ -973,9 +1028,27 @@ function withinClaimRate(socket: ServerWebSocket<SocketData>): boolean {
   return socket.data.claimCount <= CLAIM_LIMIT;
 }
 
+/**
+ * Parses a frame, charging a long one to the claim budget first.
+ *
+ * Before the parse rather than after it, because by then the parse has been
+ * paid for: this is what keeps {@link DUEL_FRAME_BYTES_MAX} from being
+ * {@link RATE_LIMIT} half-megabyte parses a window.
+ */
+function readCommand(
+  socket: ServerWebSocket<SocketData>,
+  raw: string | Buffer,
+): { command: DuelCommand; paid: boolean } {
+  const long = Buffer.byteLength(raw) > CHATTER_FRAME_BYTES;
+  if (long && !withinClaimRate(socket)) throw new InvalidRunError("Too many claims at once");
+  const command = JSON.parse(String(raw)) as DuelCommand;
+  if (long && command.type !== "claim") throw new InvalidRunError("That message is too long");
+  return { command, paid: long };
+}
+
 export const duelSocket = {
   idleTimeout: IDLE_TIMEOUT_S,
-  maxPayloadLength: MAX_FRAME_BYTES,
+  maxPayloadLength: DUEL_FRAME_BYTES_MAX,
 
   open(socket: ServerWebSocket<SocketData>) {
     // The lifecycle refuses an upgrade that arrives once the process is going
@@ -998,7 +1071,13 @@ export const duelSocket = {
     // race the first tab's claims.
     if (previous && previous !== socket) previous.close(1000, "Opened elsewhere");
     socketsByPlayer.set(playerId, socket);
-    send(socket, { type: "welcome", playerId, open: openLobbies(socket.data.session) });
+    const { session } = socket.data;
+    send(socket, {
+      type: "welcome",
+      playerId,
+      open: openLobbies(session),
+      inServer: session.guildId !== null,
+    });
   },
 
   message(socket: ServerWebSocket<SocketData>, raw: string | Buffer) {
@@ -1007,7 +1086,8 @@ export const duelSocket = {
       return;
     }
     try {
-      handle(socket, JSON.parse(String(raw)) as DuelCommand);
+      const { command, paid } = readCommand(socket, raw);
+      handle(socket, command, paid);
     } catch (error) {
       // A bad frame is one player's problem. It never ends the match, and it
       // never reaches the other player.
@@ -1090,6 +1170,7 @@ export function sweepDuels(now = Date.now()): number {
     if (duel.phase === "lobby" && now - duel.createdAt >= DUEL_LOBBY_TTL_MS) {
       broadcast(duel, { type: "matchOver", winnerId: null, reason: "forfeit", duel: view(duel) });
       discard(duel);
+      announceLobbies(duel.guildId);
       swept++;
       continue;
     }
@@ -1108,6 +1189,8 @@ export function resetDuels(): void {
     if (duel.rush?.timer) clearTimeout(duel.rush.timer);
     if (duel.intermission) clearTimeout(duel.intermission);
   }
+  for (const timer of lobbyNews.values()) clearTimeout(timer);
+  lobbyNews.clear();
   duels.clear();
   socketsByPlayer.clear();
   goingAway = null;

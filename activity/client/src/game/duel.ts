@@ -11,12 +11,13 @@
  * to the board.
  */
 
-import type {
-  DuelCommand,
-  DuelEvent,
-  DuelProgress,
-  DuelSettings,
-  DuelView,
+import {
+  DUEL_FRAME_BYTES_MAX,
+  type DuelCommand,
+  type DuelEvent,
+  type DuelProgress,
+  type DuelSettings,
+  type DuelView,
 } from "@shared/duel";
 import type { PuzzlePrompt, SolutionStep } from "@shared/puzzle";
 import { SERVER_GOING_AWAY } from "@shared/runtime-status";
@@ -112,6 +113,7 @@ export interface DuelCallbacks {
     nextRoundAt: number | null,
   ) => void;
   readonly onMatchOver: (winnerId: string | null, duel: DuelView) => void;
+  /** The rooms open now: on connecting, and again whenever they change. */
   readonly onLobbies: (open: readonly DuelView[]) => void;
   /** The server refused something — a full lobby, a bad rule. The socket stays open. */
   readonly onError: (message: string) => void;
@@ -137,6 +139,8 @@ export class DuelClient {
   private position = 0;
 
   playerId = "";
+  /** False only once the server has said this sign-in belongs to no server. */
+  inServer = true;
 
   constructor(
     private readonly url: string,
@@ -239,6 +243,10 @@ export class DuelClient {
     switch (event.type) {
       case "welcome":
         this.playerId = event.playerId;
+        this.inServer = event.inServer !== false;
+        this.callbacks.onLobbies(event.open);
+        return;
+      case "lobbies":
         this.callbacks.onLobbies(event.open);
         return;
       case "duel":
@@ -316,8 +324,16 @@ export class DuelClient {
       return;
     }
     if (this.claimed) return;
+    const claim: DuelCommand = { type: "claim", position: this.position, events };
+    // The server closes the socket on a frame this long, and a closed socket is
+    // a forfeit. Losing the attempt is the smaller loss, so that is the one taken.
+    if (JSON.stringify(claim).length > DUEL_FRAME_BYTES_MAX) {
+      this.callbacks.onError("That attempt was too long to check. Try the puzzle again.");
+      this.run?.restart();
+      return;
+    }
     this.claimed = true;
-    this.send({ type: "claim", position: this.position, events });
+    this.send(claim);
   }
 
   /** Throttled: the opponent needs a bar, not every frame. */

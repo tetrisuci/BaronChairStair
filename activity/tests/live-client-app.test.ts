@@ -310,6 +310,65 @@ function cardButton(card: HTMLElement, label: RegExp): HTMLButtonElement {
   return found;
 }
 
+describe("the rooms on the 1v1 screen", () => {
+  const room = (id: string, rounds = 3): DuelView =>
+    duelView({ id, phase: "lobby", settings: { ...DEFAULT_DUEL_SETTINGS, rounds }, players: [{ ...RIVAL, connected: true, score: 0, wantsRematch: false }] });
+
+  /** Into 1v1, with the server's welcome read. */
+  async function waiting(inServer: boolean, connection: Parameters<typeof boot>[1] = {}) {
+    const booted = await boot(undefined, connection);
+    internals(booted.app).enterDuel();
+    const socket = FakeSocket.opened.at(-1)!;
+    frame(socket, { type: "welcome", playerId: PLAYER.id, open: [], inServer });
+    const text = () => booted.root.querySelector(".explore")?.textContent ?? "";
+    const rows = () => [...booted.root.querySelectorAll<HTMLElement>(".explore__item")];
+    return { socket, text, rows };
+  }
+
+  test("appear, change and go while the player waits", async () => {
+    const { socket, text, rows } = await waiting(true);
+    expect(text()).toContain("No rooms open here.");
+
+    frame(socket, { type: "lobbies", open: [room("a"), room("b")] });
+    expect(text()).toContain("2 open rooms in this server");
+
+    // The row being chosen is the same row afterwards, focus and all.
+    const second = rows()[1]!;
+    second.focus();
+    frame(socket, { type: "lobbies", open: [room("b", 5)] });
+    expect(rows()).toEqual([second]);
+    expect(document.activeElement).toBe(second);
+    expect(second.textContent).toContain("Best of 5");
+
+    frame(socket, { type: "lobbies", open: [] });
+    expect(rows()).toHaveLength(0);
+    expect(text()).toContain("No rooms open here.");
+  });
+
+  test("a browser sign-in with no server is told why it sees none, and what to do", async () => {
+    const { socket, text } = await waiting(false);
+    expect(text()).toContain("not linked to a Discord server");
+    expect(text()).toContain("inside the club's Discord server");
+    expect(text()).toContain("sign in again");
+    expect(text()).not.toContain("in this server");
+
+    frame(socket, { type: "lobbies", open: [room("a")] });
+    expect(text()).toContain("1 open room from other players without a server");
+    expect(text()).not.toContain("in this server");
+  });
+
+  test("opened in Discord outside a server, it is not told to sign out", async () => {
+    const { text } = await waiting(false, { connection: { inDiscord: true } });
+    expect(text()).toContain("not opened from a Discord server");
+    expect(text()).not.toContain("sign out");
+  });
+
+  test("somebody in a server is told nothing of the kind", async () => {
+    const { text } = await waiting(true);
+    expect(text()).not.toContain("not linked");
+  });
+});
+
 describe("a duel the server closes after its match is over", () => {
   test("for a handover: the result stays, one quiet line, no toast, and the rematch is gone", async () => {
     const booted = await boot();
