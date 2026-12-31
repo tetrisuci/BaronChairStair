@@ -19,7 +19,8 @@
  * for a day; Discord's access token never reaches this page. One near its end is
  * not picked up again, or it would soon run out under a puzzle. In a tab left
  * open it still can: the solve is then kept (`unsent.ts`) and the page asks for
- * a new sign-in.
+ * a new sign-in. That may happen in another tab, as above, so a page whose
+ * session has run out looks here for a newer one of the same player's.
  */
 
 import type { PlayerProfile } from "./api";

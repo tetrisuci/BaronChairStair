@@ -169,6 +169,67 @@ describe("a daily solve that could not be sent", () => {
   });
 });
 
+describe("a solve that another tab has sent", () => {
+  /** A tab with an unsent solve's card up, and a second one that then opens and settles it. */
+  async function twoTabs(first: Route, second: Route = up) {
+    let isBack = false;
+    const tab = await boot(filing((request) => (isBack ? first(request) : proxyDown(503))));
+    await finishEasy(tab);
+    await boot(second);
+    await settle();
+    expect(waiting()).toEqual([]);
+    isBack = true;
+    tab.sent.length = 0;
+    tab.toasts.length = 0;
+    return tab;
+  }
+  const filed = () => reply(200, filedBody(false));
+  const dayOver = () => reply(409, { error: "That day is over" });
+  const lookBack = async () => {
+    document.dispatchEvent(new window.Event("visibilitychange"));
+    await settle();
+  };
+
+  test("is asked about again on Send again, and the card and Home then say it is filed", async () => {
+    const tab = await twoTabs(filed);
+    button(tab, "Send again")!.click();
+    await settle();
+    expect(posts(tab.sent, "/api/daily/run")).toHaveLength(1);
+    expect(card(tab)).not.toContain("Not saved yet");
+    expect(button(tab, "Play again")).toBeDefined();
+    internals(tab.app).showHome();
+    expect(tab.root.querySelector(".home__today")?.textContent).toContain("Solved 0:12.0");
+  });
+
+  test("is settled by itself when the player comes back to the first tab", async () => {
+    const tab = await twoTabs(filed);
+    await lookBack();
+    expect(easyRun(tab)).not.toBeNull();
+    expect(card(tab)).not.toContain("Not saved yet");
+    // Answered, so there is nothing to ask about the next time.
+    await lookBack();
+    expect(posts(tab.sent, "/api/daily/run")).toHaveLength(1);
+  });
+
+  test("is not dealt afresh from the first tab's Home before that", async () => {
+    const tab = await twoTabs(filed);
+    internals(tab.app).showHome();
+    expect(tab.root.querySelector(".home__today")?.textContent).toContain("not sent yet");
+    internals(tab.app).showDailyTier("easy");
+    expect(internals(tab.app).run).toBeNull();
+    expect(card(tab)).toContain("sent from another tab");
+    expect(button(tab, "Send again")).toBeDefined();
+  });
+
+  test("is not called lost when its day has ended since", async () => {
+    const tab = await twoTabs(dayOver);
+    await lookBack();
+    expect(card(tab)).toContain("sent from another tab, and its day is now over");
+    expect(card(tab)).not.toContain("Not saved");
+    expect(tab.toasts.join()).not.toContain("not saved");
+  });
+});
+
 test("Play again on a sheet that is not filed leaves its clock alone", async () => {
   const booted = await boot(down);
   await finishEasy(booted);
@@ -203,6 +264,24 @@ describe("a sign-in that runs out under an open page", () => {
     const back = await boot(up);
     await settle();
     expect(easyRun(back)).not.toBeNull();
+  });
+
+  test("takes the notice down once a session made in another tab is in use", async () => {
+    let isMade = false;
+    let isInUse = false;
+    const booted = await signedIn(filing(() => (isInUse ? reply(200, filedBody()) : reply(401, {}))));
+    booted.api.renewWith(async () => {
+      isInUse = isMade;
+      return isMade ? "fresh" : null;
+    });
+    await finishEasy(booted);
+    expect(notice(booted).hidden).toBe(false);
+
+    isMade = true;
+    document.dispatchEvent(new window.Event("visibilitychange"));
+    await settle();
+    expect(notice(booted).hidden).toBe(true);
+    expect(easyRun(booted)).not.toBeNull();
   });
 
   test("is said for a practice solve too, which has no message of its own", async () => {

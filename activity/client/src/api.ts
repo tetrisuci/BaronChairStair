@@ -9,8 +9,8 @@
  * server's build is read off each response ({@link Api.onServerBuild}), and
  * the three hand-ins — the daily filing, the rush hand-in and the practice
  * clear — ask again through a restart ({@link withHandInRetries}). Nothing
- * else retries, but for one case: a guest whose session has run out gets a new
- * one and the request goes again ({@link Api.renewWith}).
+ * else retries, but for one case: a session that has run out and can be replaced
+ * without asking anybody is, and the request goes again ({@link Api.renewWith}).
  */
 
 import type { ProfileStats } from "./ui/profile";
@@ -494,10 +494,11 @@ export class Api {
   private readonly send: (url: string, init: RequestInit) => Promise<Response>;
   private readonly clock: RetryClock;
   /** Gets a new session without asking anybody, or null where only the player can. */
-  private renew: (() => Promise<string>) | null = null;
+  private renew: (() => Promise<string | null>) | null = null;
   /** The renewal under way, so requests refused together share one. */
   private renewing: Promise<void> | null = null;
   private readonly sessionOverListeners = new Set<() => void>();
+  private readonly sessionRenewedListeners = new Set<() => void>();
 
   constructor(
     private readonly prefix: string,
@@ -514,10 +515,12 @@ export class Api {
   }
 
   /**
-   * How to get a new session when this one runs out, for a guest: there is
-   * nobody to ask, so the refused request is simply sent again with it.
+   * How to get a new session when this one runs out, without asking anybody; the
+   * refused request is then sent again with it. A guest is simply given one. A
+   * player's may be there already, from signing in again in another tab, and
+   * null says it is not.
    */
-  renewWith(renew: () => Promise<string>): void {
+  renewWith(renew: () => Promise<string | null>): void {
     this.renew = renew;
   }
 
@@ -530,19 +533,28 @@ export class Api {
     this.sessionOverListeners.add(listener);
   }
 
+  /** Hears that a session which ran out has been replaced, so requests are honoured again. */
+  onSessionRenewed(listener: () => void): void {
+    this.sessionRenewedListeners.add(listener);
+  }
+
   /** Whether `spent`, which was just refused, has been replaced by a session worth trying. */
   private async renewed(spent: string): Promise<boolean> {
     if (this.token !== spent) return this.token !== null;
     if (!this.renew) return false;
     this.renewing ??= this.renew()
-      .then((token) => this.setToken(token))
+      .then((token) => {
+        if (token === null || token === spent) return;
+        this.setToken(token);
+        for (const listener of this.sessionRenewedListeners) listener();
+      })
       .finally(() => {
         this.renewing = null;
       });
     // A failure to renew is the caller's failure: with no connection it is
     // retryable, exactly as the request it stands in for would have been.
     await this.renewing;
-    return true;
+    return this.token !== spent;
   }
 
   /**

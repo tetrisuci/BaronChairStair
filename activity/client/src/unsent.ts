@@ -16,6 +16,11 @@
  *
  * The request names its own day, so one left from yesterday is refused rather
  * than replayed against today's puzzle, and that refusal is what clears it out.
+ *
+ * Two tabs share the storage, and signing in again on a phone opens a second.
+ * What one has had answered is gone from under the other, which still does not
+ * know the answer: so a page remembers every solve it has seen here until it has
+ * had an answer of its own, and gets it by asking, like any other.
  */
 
 import { DAILY_TIERS } from "@shared/daily";
@@ -45,6 +50,8 @@ export interface UnsentSolves {
   find(day: number, tier: string): UnsentSolve | null;
   /** Whether it would survive the page closing. */
   isStored(request: DailyHandIn): boolean;
+  /** Whether another tab has had its answer, and this page has not. */
+  isAnsweredElsewhere(request: DailyHandIn): boolean;
 }
 
 /** Whether both are the same tier of the same day. */
@@ -98,12 +105,23 @@ export function createUnsentSolves(playerId: string | null): UnsentSolves {
   const key = playerId === null ? null : storageKey(playerId);
   /** What could not be stored: a guest's, or anybody's where storage is blocked. */
   let held: readonly UnsentSolve[] = [];
+  /** What has been in storage while this page was open, less what this page has had answered. */
+  let seen: readonly UnsentSolve[] = [];
 
-  // Read every time rather than cached: a second tab may have sent one since.
-  const stored = (): UnsentSolve[] => (key === null ? [] : read(key));
   const without = (solves: readonly UnsentSolve[], request: DailyHandIn): UnsentSolve[] =>
     solves.filter((solve) => !isSameHandIn(solve.request, request));
-  const all = (): readonly UnsentSolve[] => [...stored(), ...held];
+  const has = (solves: readonly UnsentSolve[], request: DailyHandIn): boolean =>
+    solves.some((solve) => isSameHandIn(solve.request, request));
+  // Read every time rather than cached: a second tab may have sent one since.
+  const stored = (): UnsentSolve[] => {
+    const solves = key === null ? [] : read(key);
+    seen = [...solves, ...seen.filter(({ request }) => !has(solves, request))];
+    return solves;
+  };
+  const all = (): readonly UnsentSolve[] => {
+    stored();
+    return [...seen, ...held];
+  };
 
   return {
     all,
@@ -111,15 +129,18 @@ export function createUnsentSolves(playerId: string | null): UnsentSolves {
       held = without(held, solve.request);
       const next = [...without(stored(), solve.request), solve];
       if (key === null || !write(key, next)) held = [...held, solve];
+      else seen = [...without(seen, solve.request), solve];
     },
     drop(request) {
       held = without(held, request);
       const before = stored();
+      seen = without(seen, request);
       const next = without(before, request);
       if (key !== null && next.length !== before.length) write(key, next);
     },
     find: (day, tier) =>
       all().find(({ request }) => request.day === day && request.tier === tier) ?? null,
-    isStored: (request) => stored().some((solve) => isSameHandIn(solve.request, request)),
+    isStored: (request) => has(stored(), request),
+    isAnsweredElsewhere: (request) => !has(stored(), request) && has(seen, request),
   };
 }

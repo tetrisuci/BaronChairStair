@@ -228,10 +228,37 @@ describe("connecting from a browser", () => {
     expect(signInAgain).not.toBeNull();
     let over = 0;
     api.onSessionOver(() => (over += 1));
+    // The one this browser kept is the one that ran out.
+    saveWebSession({ token: "spent", player: PLAYER, expiresInMs: 24 * HOUR });
     api.setToken("spent");
     await expect(api.daily()).rejects.toThrow("Session expired");
     expect(over).toBe(1);
     expect(server.asked).not.toContain("/api/session");
+  });
+
+  test("a session made in another tab is picked up, if it is the same player's", async () => {
+    arriveAt("");
+    serve();
+    const session = (id: string) => ({
+      token: tokenFor({ player: id }),
+      player: { ...PLAYER, id },
+      expiresInMs: 24 * HOUR,
+    });
+    saveWebSession(session(PLAYER.id));
+    const { api } = await connect(document.createElement("div"));
+    let over = 0;
+    let renewed = 0;
+    api.onSessionOver(() => (over += 1));
+    api.onSessionRenewed(() => (renewed += 1));
+
+    api.setToken("spent");
+    saveWebSession(session("player-2"));
+    await expect(api.daily()).rejects.toThrow("Session expired");
+    expect([over, renewed]).toEqual([1, 0]);
+
+    saveWebSession(session(PLAYER.id));
+    await api.daily();
+    expect([over, renewed]).toEqual([1, 1]);
   });
 });
 

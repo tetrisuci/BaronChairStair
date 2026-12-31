@@ -13,6 +13,8 @@ import { el } from "./dom";
 export interface SessionNotice {
   readonly element: HTMLElement;
   show(): void;
+  /** Signed in again, from another tab. */
+  hide(): void;
 }
 
 /** @param signIn starts a new session, or null inside Discord, where only reopening the activity does. */
@@ -33,6 +35,9 @@ export function createSessionNotice(signIn: (() => void) | null): SessionNotice 
     element,
     show() {
       element.hidden = false;
+    },
+    hide() {
+      element.hidden = true;
     },
   };
 }

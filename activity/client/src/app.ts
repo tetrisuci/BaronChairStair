@@ -420,6 +420,7 @@ export class App {
     this.unsent = createUnsentSolves(connection.practiceOnly ? null : connection.player.id);
     this.sessionNotice = createSessionNotice(connection.signInAgain);
     connection.api.onSessionOver(() => this.sessionNotice.show());
+    connection.api.onSessionRenewed(() => this.sessionNotice.hide());
     this.updateNotice = createUpdateNotice({
       clientBuild,
       api: connection.api,
@@ -620,7 +621,10 @@ export class App {
   private readonly onOnline = (): void => void this.sendUnsent();
 
   private readonly onVisibility = (): void => {
-    if (document.visibilityState === "visible") void this.renewDay(true);
+    if (document.visibilityState !== "visible") return;
+    void this.renewDay(true);
+    // Back from signing in again in another tab, which may have sent it too.
+    void this.sendUnsent();
   };
 
   /**
@@ -2370,8 +2374,10 @@ export class App {
     for (const solve of asked ? [asked] : this.unsent.all()) {
       const { request } = solve;
       if (this.sendingDaily.some((each) => isSameHandIn(each, request))) continue;
-      // Settled by another run of this loop, or another tab, since it began.
+      // Settled by another run of this loop since it began. Not by another tab:
+      // this page has not heard the answer, and asking again is how it does.
       if (!this.unsent.find(request.day, request.tier)) continue;
+      const elsewhere = this.unsent.isAnsweredElsewhere(request);
       if (this.showsUnsent(request)) this.presentUnsent(solve, "sending");
       try {
         const response = await this.sendDaily(request, asked ? this.showReconnecting : undefined);
@@ -2380,7 +2386,11 @@ export class App {
         if (puzzle && this.showsUnsent(request)) this.showFiledRun(puzzle, response.run, response.solution);
       } catch (error) {
         const state = App.unsentState(error);
-        if (this.showsUnsent(request)) this.presentUnsent(solve, state);
+        // Over by now, but it may have been filed in time from the other tab,
+        // which has told the player whichever it was.
+        const isAnswered = elsewhere && state === "over";
+        if (this.showsUnsent(request)) this.presentUnsent(solve, isAnswered ? "answered" : state);
+        if (isAnswered) continue;
         if (state === "over") over.push(request.tier);
         else if (asked || state === "refused") {
           this.toast(error instanceof ApiError ? error.message : "Could not file the sheet");
@@ -2430,9 +2440,17 @@ export class App {
   }
 
   /** The result card of a solve that is not on the board, saying so. */
-  private presentUnsent(solve: UnsentSolve, state: "sending" | "waiting" | "over" | "refused"): void {
+  private presentUnsent(
+    solve: UnsentSolve,
+    state: "sending" | "waiting" | "over" | "refused" | "answered",
+  ): void {
     this.unsentCard = { solve, sheet: this.sheet, run: this.run };
     const yet = this.connection.practiceOnly ? "Not checked yet." : "Not saved yet.";
+    if (state === "waiting" && this.unsent.isAnsweredElsewhere(solve.request)) {
+      const note = "This solve was sent from another tab. Send it again to see its result here.";
+      this.presentVerdict(solve.card, null, { offer: "send", note });
+      return;
+    }
     const cards: Record<typeof state, Unsaved> = {
       sending: { offer: "wait", note: `${yet} Sending it again…` },
       waiting: {
@@ -2443,6 +2461,7 @@ export class App {
       },
       over: { offer: "replay", note: "Not saved. That day is over, so this solve no longer counts." },
       refused: { offer: "retry", note: "Not saved. The server did not accept this solve." },
+      answered: { offer: "replay", note: "This solve was sent from another tab, and its day is now over." },
     };
     this.presentVerdict(solve.card, null, cards[state]);
   }

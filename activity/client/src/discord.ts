@@ -171,6 +171,13 @@ function signedInOnWeb(
   signIn: (() => void) | null,
 ): Connection {
   const guildId = sessionGuild(token);
+  // Signing in again can end up in another tab, and this one then goes on with
+  // the session made there. Only this player's: everything on this page, and
+  // whatever it still has to send, is theirs.
+  api.renewWith(async () => {
+    const kept = readWebSession();
+    return kept?.player.id === player.id ? kept.token : null;
+  });
   return {
     api,
     player,
