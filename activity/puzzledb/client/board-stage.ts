@@ -19,7 +19,7 @@ import { BoardRenderer, type BoardView } from "../../client/src/render/board";
 const FALLBACK_WIDTH = 320;
 /** A field still worth looking at on a short window. */
 const MIN_HEIGHT = 260;
-/** Room for the site's header and the puzzle's heading above the board. */
+/** Room for the site's header and the puzzle's heading above the board, or an open answer's controls below it on a phone. */
 const HEIGHT_MARGIN = 220;
 
 /**

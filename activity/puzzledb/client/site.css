@@ -298,7 +298,8 @@ body {
  * Board on the left, a rail for the facts, the answer and the days on the
  * right — the replay's controls were drawn for a rail about this wide in the
  * game. One column below the breakpoint, board first: on a phone the board is
- * what the reader came to look at.
+ * what the reader came to look at. The breakpoint is `SIDE_BY_SIDE` in
+ * puzzle-view.ts too, which scrolls to an open answer; change both or neither.
  */
 .pdb-puzzle__body {
   display: grid;
@@ -315,6 +316,23 @@ body {
   gap: var(--gutter);
   align-content: start;
   min-width: 0;
+}
+
+/*
+ * In one column the answers sit straight under the board, ahead of the facts
+ * and the stats: their buttons step that board, and with two cards in between
+ * no scroll position of a phone showed both. Nothing else may come between
+ * them either, so while a replay is open the pieces go above the board (a long
+ * queue is ten rows of them) and the answer's chips go under its controls.
+ * The board leaves 220px of the window free (board-stage.ts), and the controls
+ * fit in that.
+ */
+@media (max-width: 779.98px) {
+  .pdb-rail { display: contents; }
+  .pdb-puzzle__board { order: -2; }
+  .pdb-answer { order: -1; }
+  .pdb-puzzle__body:has(.replay) .pdb-board { order: 1; }
+  .pdb-answer__body > .replay { order: -1; scroll-margin-bottom: 14px; }
 }
 
 .pdb-board {
