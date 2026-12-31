@@ -25,6 +25,11 @@ clear in it, so the columns line up in Discord's proportional font. The bot
 leaves the boards out; `render.py --highlights`, run by hand on a `.pkl` from
 `build_snapshots.py`, still draws them.
 
+The file is an upload, so what it can cost is limited: 16 MB, two replays being
+read at once (a third is told to try again), 15 seconds each before the bridge is
+killed, and six code blocks posted before the full list is attached as a file
+instead. The limits are constants in `discord_bot.py` and `teto_client.py`.
+
 ### `/puzzle play` — the daily puzzle
 
 ```

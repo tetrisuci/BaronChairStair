@@ -218,6 +218,50 @@ function unwrapReplay(raw: any): any | null {
   }
 }
 
+// ─── Frame check ─────────────────────────────────────────────────────────────
+
+/**
+ * The most frames one replay may ask for, over every player in every round:
+ * about 23 hours of play. A long first-to-seven is under an hour, and simulating
+ * this many takes the engine a few seconds, so a file under the bot's size cap
+ * reaches it only if somebody wrote the number in.
+ */
+const MAX_TOTAL_FRAMES = 5_000_000;
+
+/**
+ * Why the feed loop below could not finish this replay, or null if it can.
+ *
+ * That loop ticks the engine up to the next event's frame and then takes the
+ * events whose frame is exactly the engine's. An event in the past, between two
+ * frames or with no frame at all is therefore never taken, and the loop spins
+ * for good; an event far enough in the future is as bad. So every frame is
+ * checked before anything is simulated.
+ */
+function frameProblem(rounds: any[]): string | null {
+  let total = 0;
+  for (const players of rounds) {
+    for (const { replay } of players) {
+      let last = 0;
+      for (const { type, frame } of replay.events) {
+        if (type === "end") {
+          // Never taken, only ticked up to, so an odd one ends the round
+          // early rather than hanging it. Only its size matters.
+          const end = Number(frame);
+          if (end > last) last = end;
+          break;
+        }
+        if (!Number.isInteger(frame) || frame < last) {
+          return "its events are out of order or have no frame";
+        }
+        last = frame;
+      }
+      total += last;
+      if (total > MAX_TOTAL_FRAMES) return "it is far too long";
+    }
+  }
+  return null;
+}
+
 // ─── Core parser ─────────────────────────────────────────────────────────────
 
 function parseReplay(replayString: string): ParseResult | { error: string } {
@@ -228,6 +272,9 @@ function parseReplay(replayString: string): ParseResult | { error: string } {
   } catch (e) {
     return { error: `JSON parse failed: ${e}` };
   }
+
+  const problem = frameProblem(raw.replay.rounds);
+  if (problem) return { error: `This replay cannot be played back: ${problem}` };
 
   const allClears: ClearEvent[] = [];
 
@@ -332,7 +379,15 @@ for await (const line of rl) {
       respond({ id, status: "error", message: "'replay' must be a JSON string" });
       continue;
     }
-    const result = parseReplay(replay);
+    let result: ReturnType<typeof parseReplay>;
+    try {
+      result = parseReplay(replay);
+    } catch (e) {
+      // A file that is JSON but not a replay. Uncaught, this ended the process,
+      // and the bot posted the stack trace into the channel.
+      console.error(e);
+      result = { error: "This file is not a replay the engine can play back" };
+    }
     if ("error" in result) {
       respond({ id, status: "error", message: result.error });
     } else {
