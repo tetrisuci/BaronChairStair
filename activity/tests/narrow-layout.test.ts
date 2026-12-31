@@ -59,6 +59,16 @@ const node = (className: string, ...children: HTMLElement[]): HTMLElement => {
   return made;
 };
 
+/**
+ * A rush panel whose buttons go nowhere. Given a callback for every button it
+ * might have: how many there are is not this file's business.
+ */
+const rushPanel = (): HTMLElement =>
+  (createRushPanel as (...on: (() => void)[]) => ReturnType<typeof createRushPanel>)(
+    () => {},
+    () => {},
+  ).element;
+
 /** The page as app.ts mounts it for a run, with the panel that run puts first. */
 function mount(
   size: readonly [number, number],
@@ -85,7 +95,7 @@ describe("the play column on a phone", () => {
     // 230px is taller than a small phone: the deck grew past the screen and took
     // the board's bottom rows with it.
     for (const size of [PHONE, TALL_PHONE]) {
-      const { deck } = mount(size, createRushPanel(() => {}).element);
+      const { deck } = mount(size, rushPanel());
       expect(style(deck).gridTemplateRows).toBe("auto minmax(0, 1fr)");
       document.body.replaceChildren();
     }
@@ -109,7 +119,7 @@ describe("the play column on a phone", () => {
   });
 
   test("the rush and 1v1 clocks share their caption's line", () => {
-    for (const first of [createRushPanel(() => {}).element, createDuelPanel().element]) {
+    for (const first of [rushPanel(), createDuelPanel().element]) {
       mount(PHONE, first);
       expect(style(first).display).toBe("grid");
       expect(style(first.querySelector(".rush__clock")).fontSize).toBe("22px");
@@ -118,10 +128,11 @@ describe("the play column on a phone", () => {
   });
 
   test("arming Hand it in does not push the goal and the queue down", () => {
-    const rush = createRushPanel(() => {}).element;
+    const rush = rushPanel();
     mount(PHONE, rush);
-    const button = rush.querySelector("button")!;
-    button.click();
+    // By its label: it is not the only button in the row, nor always the first.
+    const handIn = [...rush.querySelectorAll("button")].find((b) => b.textContent === "Hand it in")!;
+    handIn.click();
     const hint = rush.querySelector(".rush__hint");
     expect(hint!.textContent).not.toBe("");
     expect(style(hint).position).toBe("absolute");
