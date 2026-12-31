@@ -22,12 +22,16 @@ import {
   archiveEntry,
   contentHistory,
   publishArchive,
+  readPublishedArchive,
 } from "../server/archive-rows";
 import { ARCHIVE_SCHEMA } from "../server/db";
 
 const TOOL = resolve(import.meta.dir, "../tools/sync-archive.ts");
 const SHEET = resolve(import.meta.dir, "fixtures/archive-sheet");
 const CODES = "Copy of Puzzles Archive - blueprint urls.csv";
+const META = "Copy of Puzzles Archive - Puzzles.csv";
+/** The tracked archive: every club puzzle with the Blueprint codes it was built from. */
+const TRACKED = resolve(import.meta.dir, "../data/archive/puzzles.sqlite");
 
 let dir: string;
 let dbPath: string;
@@ -326,10 +330,14 @@ describe("when the sheet cannot be read", () => {
     // A renamed tab answers 200 with another tab's CSV: well-formed, and
     // entirely the wrong data. Every id fails to parse, and without this guard
     // the sync reports a clean "added 0, amended 0, unchanged 0".
+    //
+    // The headings catch that one now, below. Right headings over a tab with
+    // nothing under them are what is left for this guard.
     const empty = join(dir, "wrong-tab");
     cpSync(SHEET, empty, { recursive: true });
-    for (const name of [CODES, "Copy of Puzzles Archive - Puzzles.csv"]) {
-      writeFileSync(join(empty, name), "notes,about\nthis sheet,is documentation\n");
+    for (const name of [CODES, META]) {
+      const [header] = readFileSync(join(SHEET, name), "utf8").split("\n");
+      writeFileSync(join(empty, name), `${header}\n`);
     }
 
     const proc = Bun.spawn(["bun", "run", TOOL, "--db", dbPath, "--from", empty], {
@@ -343,5 +351,168 @@ describe("when the sheet cannot be read", () => {
 
     expect(await proc.exited).not.toBe(0);
     expect(out + err).toContain("no puzzles at all");
+  });
+});
+
+/*
+ * Both tabs are read by column position, and a tab that has been renamed answers
+ * with another tab's CSV. The codes tab still builds every puzzle either way, so
+ * these used to exit 0 with every published puzzle unrated and by "unknown" —
+ * and the game could not start again, because no day had an easy puzzle.
+ */
+describe("a sheet that would break the game", () => {
+  type Row = string[];
+  interface Sheet {
+    codes: Row[];
+    meta: Row[];
+  }
+
+  /** The club's whole sheet, as it would have to read to build the tracked archive. */
+  function clubSheet(): Sheet {
+    const db = new Database(TRACKED, { readonly: true });
+    try {
+      const rows = db
+        .query<
+          { id: number; title: string; author: string; difficulty: number; set_name: string | null; p: string; s: string },
+          []
+        >(
+          `SELECT id, title, author, difficulty, set_name, source_puzzle AS p, source_solution AS s
+             FROM archive_puzzles ORDER BY id`,
+        )
+        .all();
+      return {
+        codes: [
+          ["id (#)", "puzzle url", "answer url", "hide answer", "title"],
+          ...rows.map((r) => [String(r.id), r.p, r.s, "", r.title]),
+        ],
+        meta: [
+          ["ID (#)", "title", "Difficulty", "creator ", "creation date", "puzzle", "solution", "set", "solve count?"],
+          ...rows.map((r) => [
+            String(r.id), r.title, r.difficulty ? String(r.difficulty) : "", r.author, "4/3/26", "", "", r.set_name ?? "", "1",
+          ]),
+        ],
+      };
+    } finally {
+      db.close();
+    }
+  }
+
+  const csv = (rows: Row[]) =>
+    rows.map((row) => row.map((cell) => `"${cell.replaceAll('"', '""')}"`).join(",")).join("\n");
+
+  async function syncSheet(sheet: Sheet, ...args: string[]): Promise<{ code: number; out: string }> {
+    const from = mkdtempSync(join(dir, "sheet-"));
+    writeFileSync(join(from, CODES), csv(sheet.codes));
+    writeFileSync(join(from, META), csv(sheet.meta));
+    // The later --from wins over the fixture's.
+    return sync("--from", from, ...args);
+  }
+
+  /** Every row, whatever the sync could have touched. */
+  function rows(): unknown[] {
+    const db = new Database(dbPath);
+    try {
+      return db.query("SELECT * FROM archive_puzzles ORDER BY id").all();
+    } finally {
+      db.close();
+    }
+  }
+
+  function published(id: number) {
+    const db = new Database(dbPath);
+    try {
+      return readPublishedArchive(db).find((puzzle) => puzzle.id === id)!;
+    } finally {
+      db.close();
+    }
+  }
+
+  const withColumn = (table: Row[], at: number) => table.map((row) => row.toSpliced(at, 0, "new"));
+
+  let sheet: Sheet;
+  let before: unknown[];
+
+  beforeEach(async () => {
+    sheet = clubSheet();
+    expect((await syncSheet(sheet, "--publish")).code).toBe(0);
+    before = rows();
+    expect(before.length).toBeGreaterThan(100);
+  });
+
+  const broken: [string, (good: Sheet) => Sheet, string][] = [
+    ["the metadata tab renamed, so the first tab answers", (good) => ({ ...good, meta: [["read me"], ["how to add a puzzle"]] }), '"Puzzles" tab'],
+    ["the metadata tab empty", (good) => ({ ...good, meta: [] }), '"Puzzles" tab'],
+    ["the metadata tab answering with the codes tab", (good) => ({ ...good, meta: good.codes }), '"Puzzles" tab'],
+    ["a column inserted before the difficulty", (good) => ({ ...good, meta: withColumn(good.meta, 2) }), "column C's heading"],
+    ["a column inserted before the set", (good) => ({ ...good, meta: withColumn(good.meta, 7) }), "column H's heading"],
+    ["a column inserted on the codes tab", (good) => ({ ...good, codes: withColumn(good.codes, 1) }), '"blueprint urls" tab'],
+    ["every difficulty blanked", (good) => ({ ...good, meta: good.meta.map((row, i) => (i ? row.with(2, "") : row)) }), "no easy"],
+  ];
+
+  test.each(broken)("%s: writes nothing, exits 3, and says what to fix", async (_what, damage, says) => {
+    const { code, out } = await syncSheet(damage(sheet), "--publish");
+
+    expect(code).toBe(3);
+    expect(out).toContain(says);
+    expect(out).toContain("nothing was synced");
+    // A sentence for whoever edits the sheet, not a stack for whoever wrote this.
+    expect(out).not.toContain("sync-archive.ts:");
+    expect(rows()).toEqual(before);
+  });
+
+  test("a dry run refuses the same sheet", async () => {
+    const blank = sheet.meta.map((row, i) => (i ? row.with(2, "") : row));
+
+    expect((await syncSheet({ ...sheet, meta: blank }, "--dry-run")).code).toBe(3);
+  });
+
+  test("a first --publish that would empty a tier publishes nothing", async () => {
+    dbPath = join(dir, "fresh.sqlite");
+    const blank = sheet.meta.map((row, i) => (i ? row.with(2, "") : row));
+
+    expect((await syncSheet({ ...sheet, meta: blank }, "--publish")).code).toBe(3);
+    expect(rows()).toEqual([]);
+  });
+
+  test("ordinary edits, a few blank difficulties, a tidied heading and a new puzzle still sync", async () => {
+    const meta = sheet.meta.map((row) => [...row]);
+    meta[0]![3] = "Creator";
+    meta[0]![8] = "solves";
+    meta[1]![1] = "a better title";
+    meta[2]![2] = "";
+    meta[3]![2] = "";
+    const id = "9000";
+    const codes = [...sheet.codes, sheet.codes[1]!.with(0, id)];
+    meta.push(meta[1]!.with(0, id).with(1, "brand new"));
+
+    const { code, out } = await syncSheet({ codes, meta }, "--publish");
+
+    expect(out).toContain("new: 9000");
+    expect(code).toBe(0);
+    expect(published(Number(meta[1]![0])).title).toBe("a better title");
+    expect(published(Number(meta[2]![0])).difficulty).toBe(0);
+    expect(published(9000).title).toBe("brand new");
+  });
+
+  test("a puzzle whose metadata row is missing keeps what is on file, and is named", async () => {
+    const id = Number(sheet.meta[1]![0]);
+    const filed = published(id);
+
+    const { code, out } = await syncSheet({ ...sheet, meta: sheet.meta.toSpliced(1, 1) }, "--publish");
+
+    expect(code).toBe(0);
+    expect(out).toContain(`on file were kept: #${id}`);
+    expect(published(id)).toEqual(filed);
+  });
+
+  test("a good sheet repairs a database an older sync already wrecked", async () => {
+    const db = new Database(dbPath);
+    db.run("UPDATE archive_puzzles SET difficulty = 0, author = 'unknown', set_name = NULL");
+    db.close();
+
+    expect((await syncSheet(sheet, "--publish")).code).toBe(0);
+    expect(rows().map((row) => (row as { difficulty: number }).difficulty)).toEqual(
+      before.map((row) => (row as { difficulty: number }).difficulty),
+    );
   });
 });
