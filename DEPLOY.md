@@ -239,10 +239,11 @@ that and abuse:
 
 - Fifteen reports per player per hour, sixty per server per hour. Both live in memory, so
   **both reset when the bot restarts**.
-- Reporter text is defanged in `client/report_text.py`: `@mentions` and all four of
-  GitHub's issue-autolink forms (`#26`, `GH-26`, `owner/repo#26`, and the organisation
-  form) are neutralised with an empty HTML comment, so a report cannot ping a team or
-  post a backlink into an unrelated repository.
+- Reporter text is defanged in `client/report_text.py`: `@mentions`, issue references
+  (`#26`, `GH-26`, `owner/repo#26`) and links to github.com are neutralised with an
+  empty HTML comment, and HTML entities (`&commat;`) are escaped, so a report cannot
+  ping a team or post a backlink into an unrelated repository. A github.com link in a
+  report therefore reads as typed but is not clickable.
 - Control characters become spaces — every one in a title, and all but line breaks in
   the report itself, so steps to reproduce keep their lines. That is C0 and DEL only:
   zero-width and direction-override characters pass through untouched.
@@ -261,7 +262,7 @@ that and abuse:
 That layer has tests, and they need no install:
 
 ```sh
-python3 -m unittest discover -s client     # 293 run, 0 fail; a bare python3 without discord.py skips 18
+python3 -m unittest discover -s client     # 332 run, 0 fail; a bare python3 without discord.py skips 27
 ```
 
 ### Restarting, and making a new command appear

@@ -225,6 +225,65 @@ class Autolinks(unittest.TestCase):
         self.assertEqual(defang("high-5"), "high-5")
 
 
+class SpellingsThatOnlyRenderingReveals(unittest.TestCase):
+    """
+    Text that is not a mention or a reference until markdown has been rendered.
+
+    GitHub looks at the result, so all of these pinged a stranger or linked
+    another repository while `defang` returned them untouched. The first five
+    were confirmed against GitHub's own renderer.
+    """
+
+    def test_italics_around_a_mention(self):
+        self.assertEqual(defang("_@octocat_"), "_@<!---->octocat_")
+
+    def test_an_entity_for_the_at_sign(self):
+        # Rendered as the text `&commat;octocat`, which is what was typed.
+        self.assertEqual(defang("&commat;octocat"), "&amp;commat;octocat")
+
+    def test_a_letter_of_another_script_before_a_mention(self):
+        self.assertEqual(defang("日本@octocat"), "日本@<!---->octocat")
+
+    def test_italics_around_an_issue_number(self):
+        self.assertEqual(defang("_#6_"), "_#<!---->6_")
+
+    def test_a_pasted_link_to_an_issue(self):
+        self.assertEqual(defang("https://github.com/cli/cli/issues/1"),
+                         "https://<!---->github<!---->.com/cli/cli/issues/1")
+
+    def test_numeric_entities(self):
+        # The second has no semicolon: raw HTML decodes it all the same.
+        for typed in ("&#64;octocat", "&#64octocat", "&#x40;octocat", "cli/cli&#35;1"):
+            with self.subTest(typed=typed):
+                self.assertIn("&amp;#", defang(typed))
+
+    def test_other_ways_to_write_the_same_link(self):
+        for typed in ("http://GitHub.com/cli/cli/pull/1", "www.github.com/cli/cli/pull/1",
+                      "[this](https://github.com/cli/cli/issues/1)",
+                      "[this](https://github\\.com/cli/cli/issues/1)",
+                      "`a https://github.com/cli/cli/commit/abcdef1 b`"):
+            with self.subTest(typed=typed):
+                self.assertNotRegex(defang(typed).lower(), r"github\\?\.com")
+
+    def test_the_gh_form(self):
+        self.assertEqual(defang("_GH-6_"), "_GH-<!---->6_")
+        self.assertEqual(defang("GH\\-6"), "GH\\-<!---->6")
+
+    def test_a_name_in_the_footer(self):
+        body = issue_body("it crashed", reporter="_@octocat_", guild=None)
+        self.assertNotIn("@octocat", body)
+
+    def test_an_ordinary_ampersand_and_link_are_left_alone(self):
+        for typed in ("AT&T & co", "https://x.test/a?b=1&c=2#top", "https://db.tetrisatuci.org/p/7"):
+            with self.subTest(typed=typed):
+                self.assertEqual(defang(typed), typed)
+
+    def test_the_longest_report_still_fits_a_github_body(self):
+        for unit in ("#1", " @a", "&#", "//github.com"):
+            typed = (unit * MAX_DESCRIPTION)[:MAX_DESCRIPTION]
+            self.assertLess(len(defang(typed)), 65_536)
+
+
 class Refunds(unittest.TestCase):
     """A report that was never filed must not cost the player a slot."""
 

@@ -53,24 +53,32 @@ LINE_ENDINGS = re.compile(r"\r\n?")
 #: reference links an unrelated issue and posts a backlink into it. Both are how
 #: a report from a stranger becomes somebody else's notification.
 #:
-#: Separate patterns per character because the exemptions differ. A `#` after a
-#: word character or a slash is a URL fragment (`example.com/#anchor`), not a
-#: reference — but that same `/` exemption applied to `@` let `a/@everyone`
-#: through, and a slash does not stop GitHub reading a mention.
-MENTION = re.compile(r"(?<!\w)@(?=[A-Za-z0-9_-])")
-ISSUE_REF = re.compile(r"(?<![\w/])#(?=[A-Za-z0-9_-])")
-
-#: The other two of GitHub's four autolink forms, which the two above cannot
-#: reach: `owner/repo#123` and `GH-123` both carry a word character in front of
-#: the marker, so every lookbehind here rejects them. Left alone they are the
-#: worse half of the problem — a cross-repository reference posts the backlink
-#: into *somebody else's* repository, which is the failure this module exists to
-#: prevent, under the bot's identity, from one `/report`.
-CROSS_REPO = re.compile(r"([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#(?=\d)")
+#: **Each pattern is about the marker, not about what GitHub accepts around it.**
+#: GitHub reads the text after markdown has been rendered, so what is typed next
+#: to a marker need not be what GitHub sees there: in `_@name_` the underscore is
+#: gone by then. So the lookbehinds exempt an ASCII letter or digit and nothing
+#: else. Not `\w`, which also covers `_` and every letter of every script:
+#: `日本@name` is a mention.
+MENTION = re.compile(r"(?<![A-Za-z0-9])@(?=[A-Za-z0-9_-])")
+#: No exemption at all: `owner/repo#123` is a reference into somebody else's
+#: repository, which is the worse half of the problem. A `#` before a letter is
+#: a URL's fragment and never a reference, so it is left alone.
+ISSUE_REF = re.compile(r"#(?=[0-9])")
 #: Captured rather than matched so the substitution can put the author's own
 #: capitalisation back. A bare "GH-" replacement rewrites "gh-9" to "GH-9",
 #: and this module's whole promise is that the text reads as it was typed.
-GH_REF = re.compile(r"\b(GH-)(?=\d)", re.IGNORECASE)
+#: The backslash is markdown's escape: `GH\-9` is rendered as `GH-9`.
+GH_REF = re.compile(r"(?<![A-Za-z0-9])(GH\\?-)(?=[0-9])", re.IGNORECASE)
+
+#: `&commat;` and `&#64;` are both `@` once rendered, and there is one for every
+#: other character too. The numeric form needs no semicolon inside raw HTML. A
+#: plain `&`, as in a URL's query, starts neither and is left alone.
+ENTITY = re.compile(r"&(?=#|[A-Za-z][A-Za-z0-9]*;)")
+
+#: A pasted link to an issue, a pull request or a commit is a reference as well,
+#: and backlinks the same way. The host is what gets broken, because the path
+#: can be spelled too many ways; the backslash is the same escape as above.
+GITHUB_LINK = re.compile(r"(//)?(github)(\\?\.com)", re.IGNORECASE)
 
 
 def defang(text: str) -> str:
@@ -83,18 +91,21 @@ def defang(text: str) -> str:
     silently rewrite an email address or a handle somebody meant to quote, which
     is a worse lie than a mention that does not fire.
 
-    The lookbehinds leave `foo@bar` and a URL's `#fragment` alone: GitHub does
+    The exemptions leave `foo@bar` and a URL's `#fragment` alone: GitHub does
     not linkify those, so neither needs defanging and both would be disfigured
     by it.
 
-    All four of GitHub's autolink forms are covered — `#26`, `GH-26`,
-    `owner/repo#26` and the organisation form, which shares a pattern with the
-    third. The two carrying a word character before the marker are matched
-    first: after they are commented the bare `#` rule cannot see them, and
-    running it first would not have found them anyway.
+    A link to github.com reads as it was typed but cannot be clicked. That is
+    the price of not posting a backlink into the page it names.
+
+    Entities go first, so that every later rule sees the characters the author
+    typed and none of them can be spelled in a way it does not look for.
     """
     normalised = BODY_CONTROLS.sub(" ", LINE_ENDINGS.sub("\n", text)).strip()
-    marked = CROSS_REPO.sub(r"\1#<!---->", normalised)
+    marked = ENTITY.sub("&amp;", normalised)
+    # Both sides of the host: after the slashes, or `https://github` alone is
+    # still a link; before the `.com`, or a link with no `https://` survives.
+    marked = GITHUB_LINK.sub(r"\1<!---->\2<!---->\3", marked)
     marked = GH_REF.sub(r"\1<!---->", marked)
     marked = MENTION.sub("@<!---->", marked)
     return ISSUE_REF.sub("#<!---->", marked)
