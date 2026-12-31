@@ -25,12 +25,13 @@ clear in it, so the columns line up in Discord's proportional font. The bot
 leaves the boards out; `render.py --highlights`, run by hand on a `.pkl` from
 `build_snapshots.py`, still draws them.
 
-The file is an upload, so what it can cost is limited: 16 MB, two replays being
-read at once (a third is told to try again), 15 seconds each before the bridge is
+The file is an upload, so what it can cost is limited: 16 MB, one replay being
+read at a time (a second is told to try again), 15 seconds before the bridge is
 killed, and six code blocks posted before the full list is attached as a file
-instead. The bridge also refuses a replay that would fill the box's memory: a
-board over 100 cells a side, a name over 64 characters, or more clears, garbage
-and attacks than a real match has. The limits are constants in `discord_bot.py`,
+instead. The bridge also refuses a replay that would fill the box's memory:
+brackets nested over 100 deep, more than 500,000 objects and lists, a board over
+100 cells a side, a name over 64 characters, or more clears, garbage and attacks
+than a real match has. The limits are constants in `discord_bot.py`,
 `teto_client.py` and `server/server.ts`.
 
 ### `/puzzle play` — the daily puzzle

@@ -138,10 +138,12 @@ MAX_REPLAY_MB = 16
 
 # Replays being read at once. Each holds a core and one of the default
 # executor's threads — which /activity graph and every DNS lookup share — so
-# without a limit a handful of slow files stops the whole bot. A replay past
-# the limit is turned away rather than queued: a parse is about a second, and a
-# queue is somewhere to pile up files.
-MAX_PARSES = 2
+# without a limit a handful of slow files stops the whole bot. One, because a
+# file made for it can still take the bridge and the bot to about 1.5 GB
+# between them, and two of those are more than the box has free beside the
+# game. A replay past the limit is turned away rather than queued: a parse is
+# about a second, and a queue is somewhere to pile up files.
+MAX_PARSES = 1
 PARSE_SLOTS = asyncio.Semaphore(MAX_PARSES)
 
 # Presence tracker (/activity) — see client/presence_tracker.py.
@@ -244,7 +246,7 @@ async def _parse_and_respond(
         return
 
     if PARSE_SLOTS.locked():
-        await send(content="I'm already reading other replays — try again in a few seconds.")
+        await send(content="I'm already reading another replay — try again in a few seconds.")
         return
 
     # Taken before the download, so the files in memory are bounded too. Nothing

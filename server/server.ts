@@ -220,6 +220,53 @@ function unwrapReplay(raw: any): any | null {
   }
 }
 
+// ─── Text check ──────────────────────────────────────────────────────────────
+
+/** A real replay nests about ten levels deep. */
+const MAX_DEPTH = 100;
+/**
+ * The most objects and arrays one file may hold. A key press is two of them in
+ * about 150 bytes, so a file of real ones at the bot's size cap has about half
+ * of this.
+ */
+const MAX_CONTAINERS = 500_000;
+
+const QUOTE = 34, BACKSLASH = 92;
+const OPEN_ARRAY = 91, CLOSE_ARRAY = 93, OPEN_OBJECT = 123, CLOSE_OBJECT = 125;
+
+/**
+ * Why this text is refused before it is parsed, or null.
+ *
+ * Every other limit reads the parsed replay, and parsing is what costs here: a
+ * bracket is one byte in the file and up to eighty in memory, so sixteen
+ * megabytes of "[" took over a gigabyte before anything could look at it.
+ *
+ * Text that is not JSON is left for JSON.parse to say so. Up to the first
+ * mistake in it the two agree on what is inside a string, and JSON.parse builds
+ * nothing past there.
+ */
+function textProblem(text: string): string | null {
+  let depth = 0;
+  let containers = 0;
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    // By number: text[i] would make a string for every character of an emoji.
+    const char = text.charCodeAt(i);
+    if (inString) {
+      if (char === BACKSLASH) i++; // whatever it escapes, a quote included
+      else if (char === QUOTE) inString = false;
+    } else if (char === QUOTE) {
+      inString = true;
+    } else if (char === OPEN_ARRAY || char === OPEN_OBJECT) {
+      if (++depth > MAX_DEPTH) return "it is nested too deeply";
+      if (++containers > MAX_CONTAINERS) return "it has too many parts";
+    } else if (char === CLOSE_ARRAY || char === CLOSE_OBJECT) {
+      depth--;
+    }
+  }
+  return null;
+}
+
 // ─── Frame check ─────────────────────────────────────────────────────────────
 
 /**
@@ -318,6 +365,9 @@ function sizeProblem(rounds: any[]): string | null {
 // ─── Core parser ─────────────────────────────────────────────────────────────
 
 function parseReplay(replayString: string): ParseResult | { error: string } {
+  const unreadable = textProblem(replayString);
+  if (unreadable) return { error: `This replay cannot be played back: ${unreadable}` };
+
   let raw: any;
   try {
     raw = unwrapReplay(JSON.parse(replayString));

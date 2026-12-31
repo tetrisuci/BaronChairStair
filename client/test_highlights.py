@@ -188,6 +188,30 @@ class ReplaysThatWouldFillTheMemory(BridgeTest):
     fills the memory of whoever runs the tests.
     """
 
+    def test_brackets_too_deep_to_be_a_replay(self):
+        # Refused before it is parsed: the parsing is what filled the memory.
+        whole = json.loads(replay())
+        for text in ("[" * 1_000_000,
+                     "[" * 101 + "]" * 101,
+                     '{"a":' * 101 + "0" + "}" * 101,
+                     json.dumps({"x": json.loads("[" * 100 + "]" * 100), **whole})):
+            with self.subTest(text=text[:20]), self.assertRaises(TetoError) as raised:
+                self.parse(text)
+            self.assertIn("nested too deeply", str(raised.exception))
+
+    def test_more_objects_and_lists_than_a_replay_has(self):
+        for part in ("[]", "{}"):
+            text = '{"x":[' + ",".join([part] * 500_000) + "]," + replay()[1:]
+            with self.subTest(part=part), self.assertRaises(TetoError) as raised:
+                self.parse(text)
+            self.assertIn("too many parts", str(raised.exception))
+
+    def test_brackets_side_by_side_or_in_text_are_not_depth(self):
+        for extra in ([[]] * 1000, "[" * 1000, '\\"' + "[{" * 1000, "\\", ["\\", '"', "[" * 1000]):
+            with self.subTest(extra=str(extra)[:20]):
+                text = json.dumps({"x": extra, **json.loads(replay())})
+                self.assertTrue(self.parse(text)["clears"])
+
     def test_a_board_that_is_not_a_board(self):
         for side in ("boardwidth", "boardheight"):
             for size in (101, 0, -5, 10.5, "20"):
@@ -383,7 +407,8 @@ class WhatTheBotReads(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(upload.reads, 0)
         self.assertIn("too big", send.await_args.kwargs["content"])
 
-    async def test_only_so_many_at_once_and_the_loop_stays_free(self):
+    async def test_one_at_a_time_and_the_loop_stays_free(self):
+        # One, not merely few: two of the worst files are more than the box has.
         release = threading.Event()
         self.addCleanup(release.set)
 
@@ -392,20 +417,21 @@ class WhatTheBotReads(unittest.IsolatedAsyncioTestCase):
             return "done"
 
         with mock.patch.object(discord_bot, "_capture_highlights", slow):
-            running = [asyncio.create_task(discord_bot._parse_and_respond(
-                mock.AsyncMock(), Upload(), 3)) for _ in range(discord_bot.MAX_PARSES)]
-            while not discord_bot.PARSE_SLOTS.locked():
+            first = Upload()
+            running = asyncio.create_task(
+                discord_bot._parse_and_respond(mock.AsyncMock(), first, 3))
+            while not first.reads:
                 await asyncio.sleep(0)
 
             extra, send = Upload(), mock.AsyncMock()
             await asyncio.wait_for(discord_bot._parse_and_respond(send, extra, 3), 2)
             self.assertEqual(extra.reads, 0)
             self.assertIn("try again", send.await_args.kwargs["content"])
-            self.assertFalse(any(task.done() for task in running))
+            self.assertFalse(running.done())
 
             release.set()
-            await asyncio.gather(*running)
-            # And the slots come back.
+            await running
+            # And the slot comes back.
             await discord_bot._parse_and_respond(send, extra, 3)
             self.assertEqual(extra.reads, 1)
 
