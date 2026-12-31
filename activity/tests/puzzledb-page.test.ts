@@ -393,6 +393,16 @@ async function openPage(
   return { root, page };
 }
 
+/** The stylesheets main.ts imports, in the order it imports them. The caller removes them. */
+function addStylesheets(): HTMLStyleElement[] {
+  return [...readFileSync(MAIN, "utf8").matchAll(/^import "(.+\.css)";$/gm)].map((match) => {
+    const style = document.createElement("style");
+    style.textContent = readFileSync(resolve(dirname(MAIN), match[1]!), "utf8");
+    document.head.append(style);
+    return style;
+  });
+}
+
 // ── The address bar's clock ──────────────────────────────────────────────────
 
 /** Timers that fire only when a test turns the clock, in the order they fall due. */
@@ -1052,14 +1062,8 @@ describe("the page", () => {
   });
 
   test("scrolls as a document", () => {
-    // The stylesheets main.ts imports, in the order it imports them: tokens.css
-    // hides the body's overflow for the game, and only a later rule undoes it.
-    const sheets = [...readFileSync(MAIN, "utf8").matchAll(/^import "(.+\.css)";$/gm)].map((match) => {
-      const style = document.createElement("style");
-      style.textContent = readFileSync(resolve(dirname(MAIN), match[1]!), "utf8");
-      document.head.append(style);
-      return style;
-    });
+    // tokens.css hides the body's overflow for the game, and only a later rule undoes it.
+    const sheets = addStylesheets();
     try {
       expect(sheets.length).toBeGreaterThanOrEqual(4);
       // The shorthand: happy-dom keeps `overflow` as written rather than splitting it.
@@ -1315,6 +1319,74 @@ describe("the bodies", () => {
     } finally {
       scroll.mockRestore();
     }
+  });
+
+  describe("an open answer on a phone", () => {
+    /** A window this wide, the site's stylesheets, and every scroll as `what:where`. */
+    async function atWidth(width: number, run: (scrolled: string[]) => Promise<void>): Promise<void> {
+      const before = { width: window.innerWidth, height: window.innerHeight };
+      const scrolled: string[] = [];
+      const scroll = spyOn(window.HTMLElement.prototype, "scrollIntoView").mockImplementation(function (
+        this: HTMLElement,
+        options?: ScrollIntoViewOptions,
+      ) {
+        scrolled.push(`${this.id || this.className}:${options?.block}`);
+      } as never);
+      const sheets = addStylesheets();
+      window.happyDOM.setViewport({ width, height: 740 });
+      try {
+        await run(scrolled);
+      } finally {
+        window.happyDOM.setViewport(before);
+        for (const sheet of sheets) sheet.remove();
+        scroll.mockRestore();
+      }
+    }
+
+    /** Where the stylesheet puts a box among its siblings: 0 unless it says otherwise. */
+    const orderOf = (root: ParentNode, selector: string) =>
+      Number(window.getComputedStyle(find(root, selector) as never).order || 0);
+
+    test("has nothing between its controls and the board they step", async () => {
+      await atWidth(375, async () => {
+        const { root } = await openPage(`${ORIGIN}/puzzle/4`);
+        buttonSaying(root, "Show the answers").click();
+        // The rail is no box of its own here, so its cards are ordered with the board.
+        expect(window.getComputedStyle(find(root, ".pdb-rail") as never).display).toBe("contents");
+        const board = orderOf(root, ".pdb-puzzle__board");
+        const answer = orderOf(root, ".pdb-answer");
+        expect(board).toBeLessThan(answer);
+        for (const card of [".pdb-facts", ".pdb-rail > .pdb-slot", ".pdb-dealt"]) expect(orderOf(root, card)).toBeGreaterThan(answer);
+        expect(orderOf(root, ".pdb-pieces")).toBeLessThan(orderOf(root, ".pdb-board"));
+        expect(orderOf(root, ".replay")).toBeLessThan(orderOf(root, ".pdb-answer__chips"));
+      });
+    });
+
+    test("stays in the rail's own order beside the board", async () => {
+      await atWidth(780, async (scrolled) => {
+        const { root } = await openPage(`${ORIGIN}/puzzle/4`);
+        buttonSaying(root, "Show the answers").click();
+        expect(window.getComputedStyle(find(root, ".pdb-rail") as never).display).toBe("grid");
+        for (const box of [".pdb-puzzle__board", ".pdb-answer", ".pdb-board", ".replay"]) expect(orderOf(root, box)).toBe(0);
+        expect(scrolled).toEqual([]);
+      });
+    });
+
+    test("is scrolled to by its controls, under the board, for a press, #answer and #line-N", async () => {
+      await atWidth(779, async (scrolled) => {
+        const { root } = await openPage(`${ORIGIN}/puzzle/4`);
+        expect(scrolled).toEqual([]);
+        buttonSaying(root, "Show the answers").click();
+        expect(scrolled.splice(0)).toEqual(["replay:end"]);
+
+        await openPage(`${ORIGIN}/puzzle/4#answer`);
+        expect(scrolled.splice(0)).toEqual(["replay:end"]);
+
+        await openPage(`${ORIGIN}/puzzle/4#line-1`);
+        // Shut until the lines come, so the panel first; then the line's own replay.
+        expect(scrolled).toEqual(["lines:start", "replay:end"]);
+      });
+    });
   });
 
   test("treats #line-N for a line the puzzle does not have as #lines: scrolled to, and shut", async () => {
