@@ -19,7 +19,7 @@ import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { type Context, Hono } from "hono";
-import { callerKeyFor, rateLimit, type RateLimit } from "../server/rate-limit";
+import { callerKeyFor, type ProxyTrust, rateLimit, type RateLimit } from "../server/rate-limit";
 
 const MINUTE: RateLimit = { max: 2, windowMs: 60_000 };
 const START = Date.UTC(2026, 9, 2, 19);
@@ -49,12 +49,12 @@ function call(app: Hono, caller: string, headers: Record<string, string> = {}): 
 }
 
 async function keyFor(
-  trustProxy: boolean,
+  trust: ProxyTrust,
   headers: Record<string, string> = {},
   env: unknown = peer,
 ): Promise<string> {
   const app = new Hono();
-  app.get("/", (c) => c.text(callerKeyFor(c, trustProxy)));
+  app.get("/", (c) => c.text(callerKeyFor(c, trust)));
   const response = await app.fetch(new Request("http://localhost/", { headers }), env);
   return response.text();
 }
@@ -99,26 +99,37 @@ describe("the limiter", () => {
 });
 
 describe("who a request is counted against", () => {
-  test("when trusting the proxy, prefers Cf-Connecting-Ip, then the last X-Forwarded-For entry", async () => {
+  test("behind a proxy, is the last X-Forwarded-For entry, and never Cf-Connecting-Ip", async () => {
+    // nginx and Caddy hand on whatever Cf-Connecting-Ip the client wrote.
     expect(
-      await keyFor(true, { "Cf-Connecting-Ip": "198.51.100.7", "X-Forwarded-For": "192.0.2.1" }),
+      await keyFor("forwarded", { "Cf-Connecting-Ip": "198.51.100.7", "X-Forwarded-For": "192.0.2.1" }),
+    ).toBe("ip:192.0.2.1");
+    expect(await keyFor("forwarded", { "Cf-Connecting-Ip": "198.51.100.7" })).toBe(`ip:${PEER_ADDRESS}`);
+    expect(await keyFor("forwarded", { "X-Forwarded-For": "192.0.2.1, 198.51.100.8" })).toBe(
+      "ip:198.51.100.8",
+    );
+  });
+
+  test("behind Cloudflare, prefers Cf-Connecting-Ip, then the last X-Forwarded-For entry", async () => {
+    expect(
+      await keyFor("cloudflare", { "Cf-Connecting-Ip": "198.51.100.7", "X-Forwarded-For": "192.0.2.1" }),
     ).toBe("ip:198.51.100.7");
     // The leading entries are whatever the client sent; the last is the one
     // our own hop appended.
-    expect(await keyFor(true, { "X-Forwarded-For": "192.0.2.1, 10.0.0.2 , 198.51.100.8 " })).toBe(
+    expect(await keyFor("cloudflare", { "X-Forwarded-For": "192.0.2.1, 10.0.0.2 , 198.51.100.8 " })).toBe(
       "ip:198.51.100.8",
     );
     // A header present but blank is no answer at all.
-    expect(await keyFor(true, { "Cf-Connecting-Ip": "  ", "X-Forwarded-For": "198.51.100.9" })).toBe(
+    expect(await keyFor("cloudflare", { "Cf-Connecting-Ip": "  ", "X-Forwarded-For": "198.51.100.9" })).toBe(
       "ip:198.51.100.9",
     );
-    expect(await keyFor(true)).toBe(`ip:${PEER_ADDRESS}`);
+    expect(await keyFor("cloudflare")).toBe(`ip:${PEER_ADDRESS}`);
   });
 
   test("when not trusting it, ignores both headers and keys on the peer address", async () => {
     // Both headers are mintable by anything that reaches the origin directly.
     expect(
-      await keyFor(false, { "Cf-Connecting-Ip": "198.51.100.7", "X-Forwarded-For": "198.51.100.8" }),
+      await keyFor("none", { "Cf-Connecting-Ip": "198.51.100.7", "X-Forwarded-For": "198.51.100.8" }),
     ).toBe(`ip:${PEER_ADDRESS}`);
   });
 
@@ -126,19 +137,19 @@ describe("who a request is counted against", () => {
     // The suite drives `fetch` with no server at all, and a runtime may offer
     // a server that cannot say. Null rather than undefined here: undefined
     // would quietly take `keyFor`'s default peer.
-    expect(await keyFor(false, {}, null)).toBe("ip:unknown");
-    expect(await keyFor(true, {}, {})).toBe("ip:unknown");
+    expect(await keyFor("none", {}, null)).toBe("ip:unknown");
+    expect(await keyFor("cloudflare", {}, {})).toBe("ip:unknown");
   });
 
   test("never keys on Authorization", async () => {
     // A caller chooses that header, so keying on it would be a fresh bucket per
     // request and no limit at all.
-    expect(await keyFor(false, { Authorization: "Bearer one" })).toBe(
-      await keyFor(false, { Authorization: "Bearer two" }),
+    expect(await keyFor("none", { Authorization: "Bearer one" })).toBe(
+      await keyFor("none", { Authorization: "Bearer two" }),
     );
 
     setSystemTime(START);
-    const app = limited(MINUTE, (c) => callerKeyFor(c, false));
+    const app = limited(MINUTE, (c) => callerKeyFor(c, "none"));
     await call(app, "", { Authorization: "Bearer one" });
     await call(app, "", { Authorization: "Bearer two" });
 

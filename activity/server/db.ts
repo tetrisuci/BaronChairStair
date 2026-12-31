@@ -63,19 +63,27 @@ export interface PinnedRushPool {
  * to SQLite, so nothing but this checks it, and a list that came back holding a
  * string or a null would not fail — it would reach `rushSequence`, deal an
  * undefined puzzle, and score a run against it.
+ *
+ * `isInteger`, not `isFinite`, for a list of puzzle ids: a 1.5 that passed here
+ * would not fail until `resolve()` could not find a puzzle, which is a worse
+ * place to hear it. Difficulty bands are the other list this reads, and theirs
+ * is `isFinite`: a rating may be a fraction (`readDifficulty`), and refusing one
+ * here refused the whole day, at boot and on every rush until midnight.
  */
-function numberList(raw: string, named: string): number[] {
+function numberList(
+  raw: string,
+  named: string,
+  { fractions = false }: { fractions?: boolean } = {},
+): number[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
     throw new Error(`${named} is not valid JSON`, { cause: error });
   }
-  // `isInteger`, not `isFinite`: every list this reads is puzzle ids or
-  // difficulty bands, and a 1.5 that passed here would not fail until
-  // `resolve()` could not find a puzzle, which is a worse place to hear it.
-  if (!Array.isArray(parsed) || !parsed.every((value) => Number.isInteger(value))) {
-    throw new Error(`${named} is not a list of whole numbers`);
+  const accepted = fractions ? Number.isFinite : Number.isInteger;
+  if (!Array.isArray(parsed) || !parsed.every((value) => accepted(value))) {
+    throw new Error(`${named} is not a list of ${fractions ? "" : "whole "}numbers`);
   }
   return parsed as number[];
 }
@@ -2834,7 +2842,7 @@ export class Store {
     if (!row) return null;
     const ids = numberList(row.puzzle_ids, `Day ${day}'s pinned rush pool`);
     if (row.bands === null) return { ids, difficulties: null };
-    const difficulties = numberList(row.bands, `Day ${day}'s pinned rush bands`);
+    const difficulties = numberList(row.bands, `Day ${day}'s pinned rush bands`, { fractions: true });
     // A length mismatch means the two columns describe different pools, and
     // there is no way to tell which is right. Falling back is the honest answer
     // — the ids are still the membership, and the bands are refused whole
@@ -2843,7 +2851,16 @@ export class Store {
     return { ids, difficulties };
   }
 
-  /** Pins a day's rush pool, and answers with what is on file afterwards. */
+  /**
+   * Pins a day's rush pool, and answers with what is on file afterwards.
+   *
+   * Bands go on file as whole numbers although a rating may be a fraction,
+   * because an older release refuses a row holding one and `rollback` has to
+   * be able to start on this file. Rounded up, which is the direction that
+   * leaves the squares a player is shown, and so the tier, where they were.
+   * A rating that is no number at all is written as 0, the archive's own word
+   * for unrated, rather than as the `null` JSON would make of it.
+   */
   pinRushPool(day: number, pool: readonly PinnedMember[]): PinnedRushPool {
     if (pool.length === 0) throw new Error(`Refusing to pin day ${day} to an empty rush pool`);
     // Same race, same answer as {@link pinDay}: the first ticket of the day
@@ -2855,7 +2872,9 @@ export class Store {
       .run(
         day,
         JSON.stringify(pool.map((member) => member.id)),
-        JSON.stringify(pool.map((member) => member.difficulty)),
+        JSON.stringify(
+          pool.map(({ difficulty }) => (Number.isFinite(difficulty) ? Math.ceil(difficulty) : 0)),
+        ),
       );
     const pinned = this.pinnedRushPool(day);
     if (!pinned) throw new Error(`Day ${day}'s rush pool was not on file immediately after pinning`);

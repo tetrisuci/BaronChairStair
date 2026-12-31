@@ -107,8 +107,7 @@ arriving from one address. The solves feed reads day bodies seven at a time, and
 most twenty-eight before it stops and offers *Show older days*, through the same
 per-visit copy, so a day it has read costs nothing again. Past either limit,
 `429 {"error":"Slow down a moment."}` with `Retry-After`. A caller is the address
-the proxy in front names — `Cf-Connecting-Ip`, else the last `X-Forwarded-For`
-entry — always, because the process listens on
+the proxy in front names — the last `X-Forwarded-For` entry — always, because the process listens on
 127.0.0.1 only and every peer it can see is that proxy. There is no CORS:
 `/api/public` on the game server stays the club's cross-origin contract.
 

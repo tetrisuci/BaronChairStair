@@ -202,8 +202,9 @@ puzzles are played inside Discord.
   kept in the browser's `localStorage`. Every guest is one shared identity, so
   `server/guest.ts` lists the only routes one may call. The boards and profiles
   are not on it: they hold Discord ids, and the names of players who asked to be
-  hidden from db.tetrisatuci.org. Player-written puzzles are left out as well,
-  because they carry their author's Discord name.
+  hidden from db.tetrisatuci.org. Player-written puzzles are left out of the
+  archive and the rush as well, because they carry their author's Discord name.
+  One dealt as a daily can be played, and is credited to "a player".
 
 To try the guest's view on a local checkout, run with `ALLOW_GUEST_PLAY=practice`;
 `true` there gives the unrestricted local guest.

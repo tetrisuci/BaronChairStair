@@ -604,6 +604,25 @@ describe("writing down what a day dealt", () => {
     }
   });
 
+  test("a fractional rating is pinned, and goes on file as a whole number", () => {
+    // A rating may be a fraction, and the first one used to be written as it
+    // stood and then refused on the way back: no rush that day, and no boot.
+    const store = new Store(path);
+    try {
+      const pool = [{ id: 30, difficulty: 4.5 }, { id: 10, difficulty: 0.5 }, { id: 20, difficulty: Number.NaN }];
+      expect(store.pinRushPool(5, pool)).toEqual({ ids: [30, 10, 20], difficulties: [5, 1, 0] });
+    } finally {
+      store.close();
+    }
+    // What an older release would read, if a rollback started one on this file.
+    const db = new Database(path);
+    try {
+      expect(db.query("SELECT bands FROM day_rush WHERE day = 5").get()).toEqual({ bands: "[5,1,0]" });
+    } finally {
+      db.close();
+    }
+  });
+
   test("a rush pool that is not a list of ids is refused, not dealt", () => {
     // SQLite treats the column as a blob, so nothing but the reader checks it.
     // Left unchecked it reaches `rushSequence` and deals an undefined puzzle,

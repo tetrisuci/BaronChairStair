@@ -43,13 +43,13 @@ export interface RateLimit {
  */
 export function rateLimit(
   limit: RateLimit,
-  keyOf: (c: Context) => string,
+  keyOf: (c: Context) => string | Promise<string>,
 ): (c: Context, next: Next) => Promise<void> {
   const buckets = new Map<string, Bucket>();
 
   return async (c: Context, next: Next): Promise<void> => {
+    const key = await keyOf(c);
     const now = Date.now();
-    const key = keyOf(c);
     const bucket = buckets.get(key);
 
     if (!bucket || bucket.resetsAt <= now) {
@@ -80,7 +80,20 @@ export function rateLimit(
 }
 
 /**
- * Who to count a request against.
+ * Which address headers something in front of this process is known to write.
+ *
+ * - `none`: nothing is in front, so neither header means anything.
+ * - `forwarded`: a proxy that writes the address it saw at the end of
+ *   `X-Forwarded-For`. Cloudflare and Caddy do by themselves, and nginx with
+ *   the line in the deploy guide.
+ * - `cloudflare`: every request arrives through Cloudflare, which overwrites
+ *   `Cf-Connecting-Ip`. nginx and Caddy do not: they pass a client's own
+ *   straight on, so this must be asked for by name and never assumed.
+ */
+export type ProxyTrust = "none" | "forwarded" | "cloudflare";
+
+/**
+ * Which address to count a request against.
  *
  * Deliberately never the `Authorization` header: it is whatever the caller
  * chose, so keying on it means a fresh bucket per request and no limit at all.
@@ -89,23 +102,25 @@ export function rateLimit(
  * mintable. Anything that could reach the origin directly sent a fresh
  * `Cf-Connecting-Ip` per request and had no rate limit anywhere.
  *
- * So the headers are read only when `trustProxy` says something in front is
- * writing them. Otherwise the socket's own peer address is used, which no
- * header can move. The game passes its `TRUST_PROXY` setting; the puzzle
- * database passes `true`, because it binds loopback only and every peer it can
- * ever see is a proxy on the same box.
+ * So each header is read only when `trust` says something in front is writing
+ * it. Otherwise the socket's own peer address is used, which no header can
+ * move. The game passes its `TRUST_PROXY` setting; the puzzle database passes
+ * `forwarded`, because it binds loopback only and every peer it can ever see is
+ * a proxy on the same box.
  *
  * `X-Forwarded-For` is read from the *end*, not the start. A proxy appends the
  * address it saw, so the last entry is the one our own hop wrote; the leading
- * entries are whatever the client sent. `Cf-Connecting-Ip` is preferred where
- * present because cloudflared sets it and a client cannot forge it through the
- * tunnel.
+ * entries are whatever the client sent. `Cf-Connecting-Ip` has no such
+ * structure — a forged one looks exactly like a real one — so it is read only
+ * under `cloudflare`. It used to be read under any proxy at all, and behind
+ * nginx that was a bucket of the caller's own choosing on every request.
  */
-export function callerKeyFor(c: Context, trustProxy: boolean): string {
-  if (trustProxy) {
+export function callerKeyFor(c: Context, trust: ProxyTrust): string {
+  if (trust === "cloudflare") {
     const direct = c.req.header("Cf-Connecting-Ip")?.trim();
     if (direct) return `ip:${direct}`;
-
+  }
+  if (trust !== "none") {
     const forwarded = c.req.header("X-Forwarded-For")?.split(",");
     const nearest = forwarded?.[forwarded.length - 1]?.trim();
     if (nearest) return `ip:${nearest}`;

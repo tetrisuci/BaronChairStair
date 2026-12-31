@@ -208,7 +208,7 @@ function submit(
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Cf-Connecting-Ip": ip,
+          "X-Forwarded-For": ip,
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify(body),
@@ -399,7 +399,7 @@ describe("what the route refuses to believe", () => {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Cf-Connecting-Ip": "198.51.100.200",
+          "X-Forwarded-For": "198.51.100.200",
           Authorization: `Bearer ${await tokenFor()}`,
         },
         body: "{ not json",
@@ -584,7 +584,7 @@ describe("a body that is not an object", () => {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Cf-Connecting-Ip": "198.51.100.201",
+          "X-Forwarded-For": "198.51.100.201",
           Authorization: `Bearer ${await tokenFor()}`,
         },
         body: "null",

@@ -22,6 +22,7 @@
  * that passes against a pool which happened not to shift proves nothing.
  */
 
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -105,6 +106,44 @@ function open(puzzlesPath: string, overrides: Parameters<typeof PuzzleArchive.lo
 
 const finishedDays = (archive: PuzzleArchive): number[] =>
   Array.from({ length: archive.currentDay() }, (_, index) => index + 1);
+
+describe("a rating that is not a whole number", () => {
+  /** The club's file with its first rush puzzle rated 4.5, as a sheet edit would leave it. */
+  function rateAFraction(): number {
+    const { puzzles } = JSON.parse(readFileSync(clubPath, "utf8")) as { puzzles: Puzzle[] };
+    const rated = puzzles.find((puzzle) => isRushEligible(puzzle))!;
+    writeFileSync(
+      clubPath,
+      JSON.stringify({ puzzles: puzzles.map((p) => (p === rated ? { ...p, difficulty: 4.5 } : p)) }),
+    );
+    return rated.id;
+  }
+
+  test("does not stop the boot that pins the day's rush, or any rush after it", () => {
+    const id = rateAFraction();
+    for (const _boot of [1, 2]) {
+      const { archive, store, schedule } = open(clubPath);
+      expect(schedule.rushPoolFor(archive.currentDay()).some((puzzle) => puzzle.id === id)).toBe(true);
+      store.close();
+    }
+  });
+
+  test("nor does one an earlier release already wrote down", () => {
+    const { archive, store } = open(clubPath);
+    const day = archive.currentDay();
+    const pinned = store.pinnedRushPool(day)!;
+    store.close();
+    const db = new Database(databasePath);
+    const bands = [4.5, ...pinned.difficulties!.slice(1)];
+    db.query("UPDATE day_rush SET bands = ?1 WHERE day = ?2").run(JSON.stringify(bands), day);
+    db.close();
+
+    const after = open(clubPath);
+    // Read as it was dealt: the band is what the day's rushes are ordered by.
+    expect(after.schedule.rushPoolFor(day)[0]!.difficulty).toBe(4.5);
+    after.store.close();
+  });
+});
 
 const dealtBy = (schedule: DaySchedule, day: number): number[] =>
   DAILY_TIERS.map((tier) => schedule.forTier(day, tier).id);

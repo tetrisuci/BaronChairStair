@@ -8,6 +8,7 @@
 import { resolve } from "node:path";
 import { DEFAULT_TIME_ZONE } from "../shared/daily";
 import { ENV } from "../shared/runtime-status";
+import type { ProxyTrust } from "./rate-limit";
 
 function required(name: string): string {
   const value = process.env[name];
@@ -90,6 +91,18 @@ function readWebSignInRedirect(raw: string | undefined): string | null {
   return value;
 }
 
+/**
+ * What `TRUST_PROXY` says is in front. See `config.trustProxy`.
+ *
+ * `true` is the general answer and reads `X-Forwarded-For` alone, which is
+ * right behind every proxy the guide names, Cloudflare included.
+ */
+function readProxyTrust(setting: string | undefined): ProxyTrust {
+  if (!setting) return isProduction ? "none" : "cloudflare";
+  if (setting === "cloudflare") return "cloudflare";
+  return setting === "true" ? "forwarded" : "none";
+}
+
 const guestPlay = readGuestPlay(process.env.ALLOW_GUEST_PLAY?.trim());
 
 /**
@@ -149,7 +162,7 @@ export const config = {
    */
   reviewSecret: process.env.REVIEW_SECRET ?? "",
   /**
-   * Whether a forwarding header may name the caller for rate-limiting.
+   * Which forwarding headers may name the caller for rate-limiting.
    *
    * `callerKey`'s whole premise is that the address is "the only identity a
    * caller cannot mint at will" — but a header is exactly that, mintable, and
@@ -163,11 +176,15 @@ export const config = {
    * within the hour. **Set it to `true` wherever cloudflared, nginx or Caddy
    * sits in front** — `server/index.ts` warns at start-up when it is not.
    *
+   * `true` does not read `Cf-Connecting-Ip`. It used to, and nginx passes a
+   * client's own one straight on, so the setting that turned the limits on
+   * behind nginx was also the way round them. Only `cloudflare` reads it.
+   *
    * On everywhere else, because there is no proxy to lie to and nobody to lie:
    * a dev server and the test suite reach Hono through `fetch` with no socket
    * behind it, so there is no peer address to key on and every caller would
-   * share one bucket. The suite sets `Cf-Connecting-Ip` deliberately to hold
-   * two callers apart, which is the behaviour being tested.
+   * share one bucket. The suite sets an address header deliberately to hold
+   * two callers apart, which is the behaviour being tested, so both are read.
    *
    * An explicit setting always wins, in both directions.
    */
@@ -183,9 +200,7 @@ export const config = {
   )
     ? (process.env.GOAL_ENFORCEMENT!.trim() as "off" | "log" | "on")
     : ("log" as const),
-  trustProxy: process.env.TRUST_PROXY?.trim()
-    ? process.env.TRUST_PROXY.trim() === "true"
-    : !isProduction,
+  trustProxy: readProxyTrust(process.env.TRUST_PROXY?.trim()),
   /**
    * Where this process reports its state to the deploy (`STATUS_FILE`), or null
    * for nowhere. See `shared/runtime-status.ts`.

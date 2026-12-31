@@ -175,11 +175,11 @@ describe("request handling", () => {
 
   test("the same caller is rate limited on sign-in", async () => {
     const statuses: number[] = [];
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < 64; i++) {
       const response = await fetchApp(
         new Request(`${BASE}/api/session`, {
           method: "POST",
-          headers: { "Content-Type": "application/json", "Cf-Connecting-Ip": "203.0.113.7" },
+          headers: { "Content-Type": "application/json", "X-Forwarded-For": "203.0.113.7" },
           body: "{}",
         }),
       );
@@ -190,13 +190,13 @@ describe("request handling", () => {
 
   test("rotating the Authorization header does not mint a fresh allowance", async () => {
     const statuses: number[] = [];
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < 64; i++) {
       const response = await fetchApp(
         new Request(`${BASE}/api/session`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "Cf-Connecting-Ip": "203.0.113.9",
+            "X-Forwarded-For": "203.0.113.9",
             Authorization: `Bearer rotating-${i}`,
           },
           body: "{}",
@@ -301,7 +301,7 @@ async function errorOf(response: Response): Promise<string> {
  * over: the practice runs have to be shown not to reach the board before the
  * ranked one is filed, and the ranked one can only be filed once.
  *
- * They also share a rate-limit bucket — six starts a minute, twelve runs — and
+ * They also share a rate-limit bucket — a guest's, counted by address — and
  * open five rushes between them. Another start belongs in an existing test
  * rather than in a sixth call.
  */
@@ -317,8 +317,8 @@ async function errorOf(response: Response): Promise<string> {
 describe.skipIf(!hasSolutions)("what a solved run teaches the archive", () => {
   /**
    * The session the last test below minted, reused by the one after it.
-   * `/api/session` allows ten a minute per caller, and one more mint in this
-   * file pushes the rush block's over that limit.
+   * `/api/session` allows so many a minute per address, and every mint in this
+   * file counts towards the rush block's.
    */
   let lastSession = "";
   /** Plays today's easy puzzle by its own answer, and returns the response. */
