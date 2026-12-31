@@ -126,7 +126,9 @@ function buildEngineConfig(opts: Record<string, any>, opponents: number[]) {
       cap: {
         absolute: opts.garbageabsolutecap ?? 0,
         increase: opts.garbagecapincrease ?? 0,
-        max: opts.garbagecapmax ?? 40,
+        // The engine makes an object for every row a piece lets in. Rows past
+        // the top of the tallest board are gone at once, so none is missed.
+        max: Math.min(opts.garbagecapmax ?? 40, MAX_ROWS_PER_PIECE),
         value: opts.garbagecap ?? 8,
         marginTime: opts.garbagecapmargin ?? 0,
       },
@@ -262,6 +264,57 @@ function frameProblem(rounds: any[]): string | null {
   return null;
 }
 
+// ─── Size check ──────────────────────────────────────────────────────────────
+
+/**
+ * How much one replay may make the bridge hold. The file's own size bounds none
+ * of this: it names the board's size, a name is repeated in every clear, and a
+ * few hundred bytes with fast enough gravity clear lines for as long as the
+ * frames last. The bridge shares its box with the game, so running out of
+ * memory here would not stop at the bot.
+ */
+const MAX_BOARD_SIDE = 100;
+/** TETR.IO's own names are at most 16 characters, and its ids 24. */
+const MAX_NAME = 64;
+const MAX_TARGETS = 1_000;
+const MAX_ROWS_PER_PIECE = 1_000;
+
+/**
+ * The most that may be kept while playing a replay back, in board cells: every
+ * clear is answered with a copy of the board. This is 25,000 clears on the
+ * ordinary 10 by 20, about three times what fits in a file under the bot's size
+ * cap when somebody really played it.
+ */
+const MAX_KEPT = 5_000_000;
+/** A clear costs at least this, however small its board: it has other fields. */
+const MIN_CLEAR_COST = 200;
+/** A garbage row received or an attack sent, which the engine keeps a while. */
+const GARBAGE_COST = 10;
+
+/** Thrown out of the simulation once it has kept more than MAX_KEPT. */
+class TooMuchError extends Error {}
+
+/** Why this replay is refused for a size it states outright, or null. */
+function sizeProblem(rounds: any[]): string | null {
+  const badSide = (side: unknown) =>
+    side != null && !(Number.isInteger(side) && (side as number) >= 1 && (side as number) <= MAX_BOARD_SIDE);
+  const badName = (name: unknown) =>
+    name != null && !(typeof name === "string" && name.length <= MAX_NAME);
+
+  for (const players of rounds) {
+    for (const { id, username, replay } of players) {
+      if (badName(id) || badName(username)) return "a player's name is too long";
+      if (badSide(replay.options.boardwidth) || badSide(replay.options.boardheight)) {
+        return `its board is not between 1 and ${MAX_BOARD_SIDE} cells a side`;
+      }
+      for (const event of replay.events) {
+        if (event.data?.data?.targets?.length > MAX_TARGETS) return "it has too many targets";
+      }
+    }
+  }
+  return null;
+}
+
 // ─── Core parser ─────────────────────────────────────────────────────────────
 
 function parseReplay(replayString: string): ParseResult | { error: string } {
@@ -273,10 +326,11 @@ function parseReplay(replayString: string): ParseResult | { error: string } {
     return { error: `JSON parse failed: ${e}` };
   }
 
-  const problem = frameProblem(raw.replay.rounds);
+  const problem = frameProblem(raw.replay.rounds) ?? sizeProblem(raw.replay.rounds);
   if (problem) return { error: `This replay cannot be played back: ${problem}` };
 
   const allClears: ClearEvent[] = [];
+  let kept = 0;
 
   for (let roundIdx = 0; roundIdx < raw.replay.rounds.length; roundIdx++) {
     for (const round of raw.replay.rounds[roundIdx]) {
@@ -295,6 +349,15 @@ function parseReplay(replayString: string): ParseResult | { error: string } {
 
       engine.events.on("falling.lock", (lockResult: LockRes) => {
         const info = getClearInfo(lockResult, engine);
+
+        // Counted here because every piece passes through, so nothing can pile
+        // up between two looks at the total.
+        const rows = lockResult.garbageAdded ? lockResult.garbageAdded.length : 0;
+        const sends = lockResult.garbage.length * (engine.multiplayer?.targets.length ?? 0);
+        kept += GARBAGE_COST * (rows + sends);
+        if (info) kept += Math.max(MIN_CLEAR_COST, engine.board.width * engine.board.height);
+        if (kept > MAX_KEPT) throw new TooMuchError();
+
         if (!info) return;
 
         // Capture the visible playfield (bottom 20 rows) after the clear.
@@ -383,10 +446,14 @@ for await (const line of rl) {
     try {
       result = parseReplay(replay);
     } catch (e) {
-      // A file that is JSON but not a replay. Uncaught, this ended the process,
-      // and the bot posted the stack trace into the channel.
-      console.error(e);
-      result = { error: "This file is not a replay the engine can play back" };
+      if (e instanceof TooMuchError) {
+        result = { error: "This replay cannot be played back: it has far too much in it" };
+      } else {
+        // A file that is JSON but not a replay. Uncaught, this ended the process,
+        // and the bot posted the stack trace into the channel.
+        console.error(e);
+        result = { error: "This file is not a replay the engine can play back" };
+      }
     }
     if ("error" in result) {
       respond({ id, status: "error", message: result.error });

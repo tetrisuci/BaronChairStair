@@ -262,7 +262,7 @@ that and abuse:
 That layer has tests, and they need no install:
 
 ```sh
-python3 -m unittest discover -s client     # 332 run, 0 fail; a bare python3 without discord.py skips 27
+python3 -m unittest discover -s client     # 340 run, 0 fail; a bare python3 without discord.py skips 27
 ```
 
 ### Restarting, and making a new command appear

@@ -81,7 +81,7 @@ def setUpModule():
 
 # ── The bridge ────────────────────────────────────────────────────────────────
 
-def replay(events_changed=lambda events: None, **round_fields) -> str:
+def replay(events_changed=lambda events: None, options=None, **round_fields) -> str:
     """
     A small replay with line clears in it: pieces hard dropped into a board four
     columns wide. (`boardheight` is the width; server.ts says why.)
@@ -99,22 +99,25 @@ def replay(events_changed=lambda events: None, **round_fields) -> str:
     events_changed(events)
     return json.dumps({"replay": {"rounds": [[{
         "id": "1", "username": "ada",
-        "replay": {"events": events, "options": {"seed": 7, "boardheight": 4}},
+        "replay": {"events": events, "options": {"seed": 7, "boardheight": 4, **(options or {})}},
         **round_fields}]]}})
 
 
-@needs_bridge
-class ReplaysTheEngineCannotFinish(unittest.TestCase):
-    """Each of these used to spin the bridge for ever; five seconds is plenty."""
-
+class BridgeTest(unittest.TestCase):
     def parse(self, text: str) -> dict:
         with TetoClient(server_dir=ROOT / "server", deadline_s=5) as client:
             return client.parse_replay(text)
 
-    def assertRefused(self, change) -> None:
+    def assertRefused(self, change=lambda events: None, says="", **fields) -> None:
         with self.assertRaises(TetoError) as raised:
-            self.parse(replay(change))
+            self.parse(replay(change, **fields))
         self.assertNotIsInstance(raised.exception, TetoTimeout)
+        self.assertIn(says, str(raised.exception))
+
+
+@needs_bridge
+class ReplaysTheEngineCannotFinish(BridgeTest):
+    """Each of these used to spin the bridge for ever; five seconds is plenty."""
 
     def test_an_ordinary_replay_is_read(self):
         clears = self.parse(replay())["clears"]
@@ -153,6 +156,92 @@ class ReplaysTheEngineCannotFinish(unittest.TestCase):
                     client.parse_replay(text)
                 self.assertNotIn("server.ts", str(raised.exception))
             self.assertTrue(client.parse_replay(replay())["clears"])
+
+
+def hard_drops(count: int, *first: dict, per_frame: int = 1):
+    """Replaces the events with these, then pieces dropped from frame 60 on."""
+    def change(events: list) -> None:
+        events[:] = [*first, *({"frame": 60 + n // per_frame, "type": "keydown",
+                                "data": {"key": "hardDrop", "subframe": 0}}
+                               for n in range(count)),
+                     {"frame": 60 + count, "type": "end", "data": {}}]
+    return change
+
+
+def garbage(amount: int) -> list[dict]:
+    """That many rows sent to the player, ready to come in with the next piece."""
+    data = {"type": "garbage", "gameid": 2, "ackiid": 0, "iid": 1, "size": 1}
+    return [{"frame": 1, "type": "ige", "data": {"type": "interaction",
+                                                 "data": {**data, "amt": amount}}},
+            {"frame": 1, "type": "ige", "data": {"type": "interaction_confirm", "data": data}}]
+
+
+def targets(count: int) -> dict:
+    return {"frame": 1, "type": "ige", "data": {"type": "target", "data": {"targets": [2] * count}}}
+
+
+@needs_bridge
+class ReplaysThatWouldFillTheMemory(BridgeTest):
+    """
+    Small files that made the bridge hold gigabytes, on the box the game runs on.
+    Sized here so that a bridge without the limits answers them, not so that it
+    fills the memory of whoever runs the tests.
+    """
+
+    def test_a_board_that_is_not_a_board(self):
+        for side in ("boardwidth", "boardheight"):
+            for size in (101, 0, -5, 10.5, "20"):
+                with self.subTest(side=side, size=size):
+                    self.assertRefused(options={side: size}, says="its board")
+
+    def test_an_unusual_board_is_still_read(self):
+        for options in ({"boardwidth": 100}, {"boardwidth": None}, {"boardwidth": 40}):
+            with self.subTest(options=options):
+                self.assertTrue(self.parse(replay(options=options))["clears"])
+
+    def test_a_name_or_id_too_long_to_repeat_in_every_clear(self):
+        for field in ("username", "id"):
+            for value in ("x" * 65, ["x" * 65]):
+                with self.subTest(field=field, value=value):
+                    self.assertRefused(says="name", **{field: value})
+        self.assertTrue(self.parse(replay(username="x" * 64, id="x" * 64))["clears"])
+
+    def test_pieces_that_fall_and_clear_by_themselves(self):
+        # The smallest file of all: no key is pressed in it.
+        self.assertRefused(
+            lambda events: events.__setitem__(slice(None), [{"frame": 100_000, "type": "end"}]),
+            options={"boardheight": 1, "boardwidth": 1, "g": 1000, "lockresets": 0},
+            says="far too much")
+
+    def test_a_garbage_cap_that_lets_everything_in_with_one_piece(self):
+        # Played back, not refused: only the rows that could never be seen go.
+        cap = {"garbagecap": 10**9, "garbagecapmax": 10**9}
+        result = self.parse(replay(hard_drops(5, *garbage(600_000)), options=cap))
+        self.assertIn("gb", result["clears"][0]["board"][0])
+
+    def test_garbage_let_in_by_many_pieces_on_one_frame(self):
+        self.assertRefused(hard_drops(1000, *garbage(10**9), per_frame=1000),
+                           options={"boardheight": 10, "garbagecap": 1000, "garbagecapmax": 1000},
+                           says="far too much")
+
+    def test_attacks_sent_to_a_crowd(self):
+        # One column wide, so every piece clears and the combo never ends.
+        alone = {"boardheight": 1, "garbagemultiplier": 100}
+        self.assertRefused(hard_drops(5, targets(1001)), options=alone, says="targets")
+        self.assertRefused(hard_drops(2000, targets(1000)), options=alone, says="far too much")
+
+    def test_a_long_match_is_still_read(self):
+        # Thirteen rounds of three minutes at five pieces a second: about 8,000
+        # clears and 5 MB, which is more than people play.
+        def change(events):
+            hard_drops(1100)(events)
+            for event in events:
+                event["frame"] *= 12
+
+        match = json.loads(replay(change))
+        [[player]] = match["replay"]["rounds"]
+        match["replay"]["rounds"] = [[player] * 4] * 13
+        self.assertGreater(len(self.parse(json.dumps(match))["clears"]), 8000)
 
 
 # ── The client's deadline ─────────────────────────────────────────────────────
