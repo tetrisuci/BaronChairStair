@@ -291,14 +291,11 @@
    * The banded fallback, for the phone mounts that are content rather than
    * chrome: a settled run (verdict beside its leaderboard) and any deck the
    * builder has claimed. The play column is for the game's chrome; the rows
-   * here are the pre-column phone contract — rails take what they need, the
-   * stage takes the slack — and it is the ≤880 rules that fold the rails
-   * into strips underneath, as they did before the column existed.
+   * here are the ≤880 rules' own, floor and scrolling included. This block
+   * used to say `minmax(0, 1fr)` with the overflow visible: once a result card
+   * and a solution took a phone's height, the board's row shrank to nothing and
+   * the cards were drawn over the board their own step buttons were moving.
    */
-  .deck:not(.deck--play):not(:has(.build__board)) {
-    grid-template-rows: auto minmax(0, 1fr) auto;
-    overflow-y: visible;
-  }
 
   /*
    * The banded floor, kept unguarded on purpose. The play column rules that
