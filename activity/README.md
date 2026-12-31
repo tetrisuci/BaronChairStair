@@ -49,9 +49,9 @@ bun run build         # client -> dist/
 bun run dev           # server on :3001, serving dist/
 ```
 
-Open <http://localhost:3001>. Outside Discord there is no OAuth handshake, so
-the server hands out a single local guest identity and everything else works
-normally. For a live-reloading client, run `bun run dev:client` alongside
+Open <http://localhost:3001>. With no Discord credentials set there is nothing to
+sign in to, so the server hands out a single local guest identity and everything
+else works normally. For a live-reloading client, run `bun run dev:client` alongside
 `bun run dev` and use <http://localhost:3000>.
 
 Useful commands:
@@ -147,8 +147,10 @@ bun run tools/e2e-submit.ts http://localhost:3998
    it expects Discord to resolve it from the application — so an app with none
    registered fails at `authorize()` with `invalid_request: Missing
    "redirect_uri" in request`, and an app with several is ambiguous. The URI is
-   never navigated to in this flow, so its value barely matters;
-   `https://<application id>.discordsays.com/` is the conventional choice.
+   never navigated to in this flow, so its value is free for browser sign-in to
+   use: make it your public address, `https://your-activity-host/`. Without
+   browser sign-in, `https://<application id>.discordsays.com/` is the
+   conventional choice.
 4. **Expose the server over HTTPS.** Discord will not load an activity over
    plain HTTP. In development, `cloudflared tunnel --url http://localhost:3001`
    or `ngrok http 3001` is enough.
@@ -176,6 +178,32 @@ If returning players see the permission screen on every launch, confirm that
 the deployed client bundle includes `prompt: "none"`. Rebuild with
 `bun run build` from `activity/` and follow [the deployment guide](DEPLOY.md);
 pulling code and restarting the server alone leaves the old bundle in place.
+
+### Signing in from a browser
+
+The activity's own address can be played in an ordinary browser tab. Both halves
+are off until `activity/.env` turns them on, and a page with neither says the
+puzzles are played inside Discord.
+
+- **`WEB_SIGN_IN_REDIRECT=https://your-activity-host/`** offers *Sign in with
+  Discord*. The value must be the application's one registered redirect URI,
+  character for character, slash included. **Replace the URI that is there; do not
+  add a second**, because the embedded SDK's sign-in needs exactly one (step 3).
+  The player is the same player as in Discord, with the same runs and streak.
+  Discord does not say which server a browser came from, so the session takes the
+  server the player last filed a daily or a rush from, if Discord confirms they
+  are still in it, and otherwise none. The signed session is kept in the browser's
+  `localStorage` until it expires or the player signs out; Discord's access token
+  is never sent to the page.
+- **`ALLOW_GUEST_PLAY=true`** offers *Play as a guest*: the archive and practice
+  rush, with nothing saved. Every guest is one shared identity, so
+  `server/guest.ts` lists the only routes one may call. The boards and profiles
+  are not on it: they hold Discord ids, and the names of players who asked to be
+  hidden from db.tetrisatuci.org. Player-written puzzles are left out as well,
+  because they carry their author's Discord name.
+
+To try the guest's view on a local checkout, run with `ALLOW_GUEST_PLAY=practice`;
+`true` there gives the unrestricted local guest.
 
 ### The bot commands
 

@@ -571,11 +571,16 @@ export class Api {
     return JSON.parse(text) as T;
   }
 
-  config(): Promise<{ clientId: string; allowGuestPlay: boolean }> {
+  config(): Promise<{
+    clientId: string;
+    guestPlay: "off" | "practice" | "full";
+    /** Where Discord returns a browser to, or null while that sign-in is off. */
+    webSignIn: string | null;
+  }> {
     return this.request("/api/config");
   }
 
-  session(body: { code?: string; guildId?: string | null }): Promise<{
+  session(body: { code?: string; guildId?: string | null; web?: boolean }): Promise<{
     token: string;
     player: PlayerProfile;
     accessToken?: string;

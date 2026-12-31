@@ -1752,6 +1752,26 @@ export class Store {
     return row ? { id: row.id, username: row.username, avatarUrl: row.avatar_url } : null;
   }
 
+  /**
+   * The server this player last filed a daily or a rush from, or null.
+   *
+   * For a sign-in from a browser, which Discord does not launch from any
+   * server. A claim and not an answer: the player may have left since, so the
+   * caller still has Discord confirm it.
+   */
+  lastGuildOf(playerId: string): string | null {
+    const row = this.db
+      .query<{ guild_id: string }, [string]>(
+        `SELECT guild_id FROM (
+           SELECT guild_id, created_at FROM runs      WHERE player_id = ?1 AND guild_id IS NOT NULL
+           UNION ALL
+           SELECT guild_id, created_at FROM rush_runs WHERE player_id = ?1 AND guild_id IS NOT NULL
+         ) ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(playerId);
+    return row?.guild_id ?? null;
+  }
+
   /** Whether this player has ever solved this puzzle. The gallery's gate. */
   hasCleared(playerId: string, puzzleId: number): boolean {
     return (

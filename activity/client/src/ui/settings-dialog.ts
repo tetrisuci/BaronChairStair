@@ -28,6 +28,8 @@ import {
 import type { SiteVisibilityRow } from "./site-visibility-row";
 
 export interface SettingsDialogOptions {
+  /** Whether there is no account for the settings to follow. */
+  readonly guest?: boolean;
   readonly input: InputRouter;
   readonly onChange: (patch: { handling?: Handling; keybinds?: Keybinds }) => void;
   readonly onReset: () => void;
@@ -60,6 +62,7 @@ interface SheetParts {
   readonly onClose: () => void;
   readonly onReset: () => void;
   readonly web: HTMLElement | null;
+  readonly keptWhere: string;
 }
 
 function column(title: string, body: HTMLElement): HTMLElement {
@@ -99,7 +102,7 @@ function buildSheet(parts: SheetParts): HTMLElement {
       el(
         "div",
         { class: "spec__foot" },
-        el("p", { class: "note", text: "Settings follow your Discord account across devices." }),
+        el("p", { class: "note", text: parts.keptWhere }),
         el("button", { class: "btn", text: "Reset", on: { click: parts.onReset } }),
       ),
     ),
@@ -167,6 +170,9 @@ export function createSettingsDialog(options: SettingsDialogOptions): SettingsDi
     onClose: close,
     onReset: () => options.onReset(),
     web: options.web?.element ?? null,
+    keptWhere: options.guest
+      ? "Settings are kept in this browser."
+      : "Settings follow your Discord account across devices.",
   });
 
   return {

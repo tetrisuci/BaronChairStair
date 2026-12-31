@@ -142,13 +142,17 @@ export async function readSession(token: string | undefined): Promise<Session> {
 // ── OAuth exchange ───────────────────────────────────────────────────────────
 
 /**
- * Exchanges an authorization code from the embedded SDK for a Discord access
- * token, then resolves it to a user.
+ * Exchanges an authorization code for a Discord access token, then resolves it
+ * to a user.
  *
+ * @param redirectUri where the code was delivered, for one a browser brought
+ * back. Discord refuses the exchange unless it matches the one the sign-in
+ * began with. The embedded SDK names none, so its codes must not either.
  * @throws {AuthError} if Discord rejects the code or the token.
  */
 export async function exchangeCode(
   code: string,
+  redirectUri: string | null = null,
 ): Promise<{ accessToken: string; player: PlayerProfile }> {
   if (!config.discord.clientId || !config.discord.clientSecret) {
     throw new AuthError("Discord credentials are not configured on the server", 500);
@@ -162,6 +166,7 @@ export async function exchangeCode(
       client_secret: config.discord.clientSecret,
       grant_type: "authorization_code",
       code,
+      ...(redirectUri === null ? {} : { redirect_uri: redirectUri }),
     }),
   });
 

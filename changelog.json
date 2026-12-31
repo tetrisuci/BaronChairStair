@@ -2,6 +2,13 @@
   "$comment": "The project's version and its player-facing release notes. Newest first; order in this list IS the version order. Read by client/changelog.py for /puzzle changelog, requested privately. Adding a release means putting it at the top. Keep `changes` to things a player can see.",
   "releases": [
     {
+      "version": "beta 0.26",
+      "changes": [
+        "**You can now play in a web browser, at puzzle.tetrisatuci.org.** Sign in with Discord there and it is the same you: the same daily puzzles, streak and results as in the activity. Your results go to the server you last played from.",
+        "**No Discord account? Play as a guest.** Guests can play the archive and practice rush in the browser. Nothing is saved, and today's puzzles, the leaderboards and 1v1 still need a sign-in."
+      ]
+    },
+    {
       "version": "beta 0.25",
       "changes": [
         "**Board touch controls recover cleanly when a gesture is interrupted.** If the app loses a finger mid-drag or is backgrounded, the piece and touch state reset; the next tap, drag or hold works normally, including after restarting or reopening a puzzle. On iPhone, the board also suppresses the system's magnified loupe during a tap-and-hold while keeping the game's hold gesture.",

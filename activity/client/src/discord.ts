@@ -2,22 +2,31 @@
  * Connecting to Discord, or standing in for it.
  *
  * Inside Discord the activity runs in an iframe that hands us an instance id
- * and expects an OAuth handshake. Outside it — the local dev server — there is
- * no handshake, so the server hands out a guest identity instead. Everything
- * downstream sees the same shape either way.
+ * and expects an OAuth handshake. In a browser tab the player signs in on
+ * Discord's own page and comes back (`web-sign-in.ts`), or plays as a guest. On
+ * a local checkout with neither set up, the server hands out a guest identity
+ * straight away. Everything downstream sees the same shape each time.
  *
  * That includes leaving: `openLink` is how anything in the game opens a page
  * outside it. Inside Discord the iframe may not navigate away or open a window
  * of its own, so it asks the SDK, which shows Discord's "you are leaving"
- * prompt; on the local dev server a new tab does the same job. It is decided
+ * prompt; in a browser a new tab does the same job. It is decided
  * here because this is the one place that knows which of the two it is talking
  * to — whether the player is a guest says nothing about it, since Discord can
  * hand out a guest session too.
  */
 
 import { DiscordSDK } from "@discord/embedded-app-sdk";
-import { Api, type PlayerProfile } from "./api";
+import { Api, ApiError, type PlayerProfile } from "./api";
 import { type OpenLink, externalLinkOpener } from "./ui/site-link";
+import { showWelcome, showWelcomeBusy } from "./ui/welcome";
+import {
+  beginSignIn,
+  forgetWebSession,
+  readWebSession,
+  saveWebSession,
+  takeSignInReturn,
+} from "./web-sign-in";
 
 /** Discord serves the activity from its own origin and proxies through here. */
 const PROXY_PREFIX = "/.proxy";
@@ -28,6 +37,16 @@ export interface Connection {
   readonly guildId: string | null;
   readonly inDiscord: boolean;
   readonly guest: boolean;
+  /**
+   * A guest on the open web, who may play the archive and practice rush and
+   * nothing else. The server is what enforces it (`server/guest.ts`); this is
+   * so the page can say so first. A local checkout's guest is not one.
+   */
+  readonly practiceOnly: boolean;
+  /** Leaves for Discord's sign-in. Null when there is nothing to sign in to, or no need. */
+  readonly signIn: (() => void) | null;
+  /** Forgets this browser's session. Null where the browser holds none. */
+  readonly signOut: (() => void) | null;
   /** Opens an absolute URL outside the activity, the way this host allows. */
   readonly openLink: OpenLink;
 }
@@ -99,11 +118,20 @@ async function connectToDiscord(api: Api, clientId: string): Promise<Connection>
     guildId: sdk.guildId,
     inDiscord: true,
     guest: session.guest,
+    practiceOnly: false,
+    signIn: null,
+    signOut: null,
     openLink: externalLinkOpener(sdk.commands),
   };
 }
 
-async function connectAsGuest(api: Api): Promise<Connection> {
+type ServerConfig = Awaited<ReturnType<Api["config"]>>;
+
+async function connectAsGuest(
+  api: Api,
+  practiceOnly: boolean,
+  signIn: (() => void) | null,
+): Promise<Connection> {
   const session = await api.session({});
   api.setToken(session.token);
   return {
@@ -112,13 +140,112 @@ async function connectAsGuest(api: Api): Promise<Connection> {
     guildId: null,
     inDiscord: false,
     guest: true,
+    practiceOnly,
+    signIn,
+    signOut: null,
     openLink: externalLinkOpener(null),
   };
 }
 
-export async function connect(): Promise<Connection> {
+function signedInOnWeb(api: Api, player: PlayerProfile): Connection {
+  return {
+    api,
+    player,
+    guildId: null,
+    inDiscord: false,
+    guest: false,
+    practiceOnly: false,
+    signIn: null,
+    signOut: () => {
+      forgetWebSession();
+      window.location.reload();
+    },
+    openLink: externalLinkOpener(null),
+  };
+}
+
+/** The session this browser kept, if the server still honours it. */
+async function resumeOnWeb(api: Api): Promise<Connection | null> {
+  const kept = readWebSession();
+  if (!kept) return null;
+  api.setToken(kept.token);
+  try {
+    // Any signed-in read would do; this is the cheapest there is.
+    await api.preferences();
+    return signedInOnWeb(api, kept.player);
+  } catch (error) {
+    // Only a refusal signs anybody out. A server that is restarting says
+    // nothing about the session, and is reported as what it is.
+    if (!(error instanceof ApiError) || error.status !== 401) throw error;
+    forgetWebSession();
+    api.setToken(null);
+    return null;
+  }
+}
+
+async function connectOnWeb(api: Api, config: ServerConfig, root: HTMLElement): Promise<Connection> {
+  const { clientId, guestPlay, webSignIn } = config;
+  // Discord comes back to one address, and the state this tab remembers is only
+  // readable there — so from any other address there is no sign-in to offer.
+  const redirect =
+    webSignIn !== null && new URL(webSignIn).origin === window.location.origin ? webSignIn : null;
+
+  let problem: string | null = null;
+  const returned = takeSignInReturn();
+  if (returned.kind === "failed") problem = returned.message;
+  if (returned.kind === "code") {
+    try {
+      const { token, player } = await api.session({ code: returned.code, web: true });
+      api.setToken(token);
+      saveWebSession({ token, player });
+      return signedInOnWeb(api, player);
+    } catch (error) {
+      console.error("[puzzle] could not finish signing in", error);
+      problem = error instanceof ApiError ? error.message : "Could not sign you in. Try again.";
+    }
+  } else {
+    const kept = await resumeOnWeb(api);
+    if (kept) return kept;
+  }
+
+  // A checkout with no Discord application: straight to the board, as ever.
+  if (redirect === null && guestPlay === "full") return connectAsGuest(api, false, null);
+
+  const signIn =
+    redirect === null
+      ? null
+      : () => {
+          try {
+            window.location.assign(beginSignIn(clientId, redirect));
+          } catch (error) {
+            console.error("[puzzle] could not begin signing in", error);
+            window.alert("Signing in needs this site's storage, which your browser is blocking.");
+          }
+        };
+
+  return new Promise((connected) => {
+    const show = (why: string | null): void =>
+      showWelcome(root, {
+        onSignIn: signIn,
+        onGuest: guestPlay === "off" ? null : () => void playAsGuest(),
+        problem: why,
+      });
+    const playAsGuest = async (): Promise<void> => {
+      showWelcomeBusy(root);
+      try {
+        connected(await connectAsGuest(api, guestPlay === "practice", signIn));
+      } catch (error) {
+        show(error instanceof ApiError ? error.message : "Could not start. Try again.");
+      }
+    };
+    show(problem);
+  });
+}
+
+/** @param root where the welcome screen goes, when there is one to show. */
+export async function connect(root: HTMLElement): Promise<Connection> {
   const inDiscord = looksLikeDiscord();
   const api = new Api(inDiscord ? PROXY_PREFIX : "");
-  const { clientId } = await api.config();
-  return inDiscord ? connectToDiscord(api, clientId) : connectAsGuest(api);
+  const config = await api.config();
+  return inDiscord ? connectToDiscord(api, config.clientId) : connectOnWeb(api, config, root);
 }

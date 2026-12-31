@@ -47,16 +47,50 @@ const hasDiscordCredentials = Boolean(
 );
 
 /**
- * Outside Discord there is no OAuth handshake, so a single local guest player
- * stands in. This must never turn itself on for a real deployment, and
- * `NODE_ENV` is too easy to leave unset to be the only guard — so guest play is
- * also switched off the moment Discord credentials are configured, which is the
- * one thing every real deployment has and no local checkout does.
+ * What somebody with no Discord account behind them may do.
+ *
+ * `full` is a local checkout's stand-in player, who can do everything. It must
+ * never turn itself on for a real deployment, and `NODE_ENV` is too easy to
+ * leave unset to be the only guard — so it is also switched off the moment
+ * Discord credentials are configured, which is the one thing every real
+ * deployment has and no local checkout does.
+ *
+ * `practice` is for the open web: the archive and practice rush, with nothing
+ * saved and no player's name shown (`server/guest.ts`). It is the most that
+ * `ALLOW_GUEST_PLAY` can turn on in production, and only when asked for.
+ * `ALLOW_GUEST_PLAY=practice` gives the same thing anywhere, to try it locally.
  */
-const allowGuestPlay =
-  !isProduction &&
-  (process.env.ALLOW_GUEST_PLAY === "true" ||
-    (!hasDiscordCredentials && process.env.ALLOW_GUEST_PLAY !== "false"));
+export type GuestPlay = "off" | "practice" | "full";
+
+function readGuestPlay(setting: string | undefined): GuestPlay {
+  if (setting === "practice") return "practice";
+  if (isProduction) return setting === "true" ? "practice" : "off";
+  return setting === "true" || (!hasDiscordCredentials && setting !== "false") ? "full" : "off";
+}
+
+/**
+ * Where Discord sends a browser back to after signing in, or null while
+ * sign-in outside Discord is off.
+ *
+ * It has to be the application's one registered redirect URI, character for
+ * character (README, *Signing in from a browser*), and it has to be the page
+ * itself: the client reads the code out of its own address. A path would be
+ * answered with the game too, but its relative asset URLs would not resolve.
+ */
+function readWebSignInRedirect(raw: string | undefined): string | null {
+  const value = raw?.trim();
+  if (!value) return null;
+  const url = URL.canParse(value) ? new URL(value) : null;
+  if (!url || !/^https?:$/.test(url.protocol) || url.href !== `${url.origin}/` || value !== url.href) {
+    throw new Error(
+      `WEB_SIGN_IN_REDIRECT must be this site's address and nothing after the slash, ` +
+        `like https://puzzle.example/ — got "${value}"`,
+    );
+  }
+  return value;
+}
+
+const guestPlay = readGuestPlay(process.env.ALLOW_GUEST_PLAY?.trim());
 
 /**
  * A signing key that only exists for this process. Sessions do not survive a
@@ -74,7 +108,8 @@ function ephemeralSecret(): string {
 
 export const config = {
   isProduction,
-  allowGuestPlay,
+  guestPlay,
+  webSignInRedirect: readWebSignInRedirect(process.env.WEB_SIGN_IN_REDIRECT),
   port: optionalNumber("PORT", 3001),
   discord: {
     clientId: process.env.DISCORD_CLIENT_ID ?? "",
