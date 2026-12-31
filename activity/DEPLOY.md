@@ -28,7 +28,8 @@ On a box moved to the release layout — pm2 runs the game from
 | *The upgrade*: pull, install, `tsc`, `bun test`, build, restart | `prepare <ref>` does the checks and both builds in a new `releases/<sha>/` while the old release serves. `switch game <ref>` is the restart, done as *The handover* below: the old slot finishes connected matches, for up to `drainLimitMinutes` (20); a dropped connection ends its match as no contest |
 | *Restarts and handovers* | True of every slot. The tool sends only SIGHUP, to drain, and pm2's stop; each slot gets its own `STATUS_FILE` and `BUILD_ID`, and a 15-second `kill_timeout` |
 | *Verification* | Unchanged, run from the release's `activity/`: its `.env` is `shared/activity.env`, whose `DATABASE_PATH` names `<home>/shared/daily.sqlite`. `bun run deploy status` adds what each slot reports |
-| *Rolling back* | `rollback game`: code only, no rebuild, by the same handover. Data goes back only from `shared/backups/` |
+| *Rolling back* | `rollback game`: code only, no rebuild, by the same handover. Data goes back only from `shared/backups/`, by [*Restoring a database from a backup*](tools/deploy/README.md#restoring-a-database-from-a-backup) |
+| "Restart" after editing `activity/.env` | Edit `shared/activity.env`, then `bun run deploy switch game <the sha it runs> --force`: a restart by the same handover, which drops no duel. `bun run deploy status` prints the sha. Without `--force` the tool answers that the slot already serves that release and restarts nothing, so the old settings stay in force |
 
 The ordering rule still holds: `switch game` is the start of the new code, so confirm
 the backfill (verification step 2) before `bun run puzzles` or any accepting. A deploy
@@ -236,7 +237,8 @@ production:
 address. ...
 ```
 
-If you see that line and there *is* a proxy in front, set it and restart. If
+If you see that line and there *is* a proxy in front, set it and restart (on a
+migrated box, `switch game <the sha it runs> --force`, above). If
 there is no proxy, the warning is the correct state and you can ignore it.
 
 ### Turning browser play on
@@ -253,7 +255,9 @@ one gives a player.
    old value; putting it back is the way to undo this.
 3. Set `WEB_SIGN_IN_REDIRECT=https://<this host>/`, the same string. For guests, set
    `ALLOW_GUEST_PLAY=true`.
-4. Restart the game. A redirect with a path or no trailing slash stops it at start-up,
+4. Restart the game: on a box migrated to releases,
+   `bun run deploy switch game <the sha it runs> --force`, because without `--force`
+   nothing restarts. A redirect with a path or no trailing slash stops it at start-up,
    naming the setting.
 
 ```sh
@@ -289,7 +293,9 @@ every player and destroy every rush in progress — a rush ticket being the only
 record that a rush is open. Rotating `REVIEW_SECRET` kills every review link and
 nobody else notices.
 
-Restart again after editing `.env`.
+Restart again after editing `.env`. On a box migrated to releases the file is
+`shared/activity.env`, and the restart is
+`bun run deploy switch game <the sha it runs> --force`.
 
 ---
 
@@ -791,7 +797,28 @@ then a restart.
 ## Rolling back
 
 *On a box migrated to releases, `bun run deploy rollback game` (above). What follows is
-the path for a box not yet migrated, and the fallback.*
+the path for a box not yet migrated, and the fallback. Read the note on guests either
+way.*
+
+**Going back to before `beta 0.26` while guests are playing gives them a player's
+rights.** That release brought guest play, and the rules on what a guest may do came
+with it. A guest's session is signed like anybody's and is good for 24 hours
+(`SESSION_TTL_HOURS`), and older code accepts it as an ordinary player called `guest`:
+it files results under that one shared name, and shows the holder the leaderboards,
+with players' Discord ids and the names of players who chose to be hidden. The older
+code signs no new guests in, so this ends when the last of those sessions does. It
+applies only if `ALLOW_GUEST_PLAY` was on within that time, and only to a release whose
+`../changelog.json` has no `beta 0.26`; `rollback game` goes to the release `state.json`
+records as the previous one, so look at that one first. Then either:
+
+- take `ALLOW_GUEST_PLAY` out, restart, and roll back once `SESSION_TTL_HOURS` have
+  passed; or
+- if it cannot wait, ask the owner about changing `SESSION_SECRET` in the same restart.
+  That ends the guests' sessions, and also signs every player out and loses every rush
+  in progress, so it is the owner's decision.
+
+Results already filed as `guest` stay on the all-server boards after rolling forward
+again. Report them rather than deleting them.
 
 The new tables are additive and the old code ignores them, so a rollback is
 ordinary:
@@ -825,6 +852,12 @@ returns to its previous size and the rotation returns to deriving from that
 pool. That is consistent with the days already pinned, so nothing breaks.
 Accept nothing until you are confident in the upgrade, and rollback stays free.
 
+None of this moves data back. Putting a backup in place of the database is a separate
+decision with steps of its own, and copying one over `daily.sqlite` is not enough: a
+`-wal` left beside it corrupts the copy. Follow
+[*Restoring a database from a backup*](tools/deploy/README.md#restoring-a-database-from-a-backup),
+on a box not migrated too.
+
 ---
 
 ## Things that look wrong and are not
@@ -854,6 +887,11 @@ Accept nothing until you are confident in the upgrade, and rollback stays free.
 
 ## Things that are wrong
 
+- **`[puzzle] the published puzzles leave no easy puzzle, and a day needs one of each`**
+  at start-up. The published rows have lost their ratings, usually to a sync from
+  before the sync checked the sheet's headings. The game runs, on the metadata in
+  `data/puzzles.json`, and refuses `/archive sync`'s reload until the rows are right.
+  Report it: the fix is to put the sheet's *Puzzles* tab right and sync again.
 - **The game's process is running but nothing listens on 3001**, and its log's last
   `[lifecycle]` line says `draining`. It was sent SIGHUP: its terminal closed (`tmux`,
   `nohup`), or somebody sent it. If it is the service's own process, restart it
