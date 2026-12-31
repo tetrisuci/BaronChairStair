@@ -17,7 +17,8 @@ import { join, resolve } from "node:path";
 import type { Subprocess } from "bun";
 import { trackedAnswers } from "../server/archive-solutions";
 import { Store } from "../server/db";
-import { shapeKey } from "../server/puzzles";
+import { PuzzleArchive, shapeKey } from "../server/puzzles";
+import { DAILY_TIERS, type DailyTier } from "../shared/daily";
 import { COMMUNITY_ID_BASE, type Puzzle } from "../shared/puzzle";
 import { DEFAULT_HANDLING } from "../shared/tetris/handling";
 import { archive } from "./archive";
@@ -85,13 +86,23 @@ async function startProduction(name: string, settings: Record<string, string>): 
 }
 
 let caller = 0;
+interface CallOptions {
+  readonly token?: string;
+  readonly body?: unknown;
+  readonly base?: string;
+  /** Where the proxy says it came from, for the tests about sharing one. */
+  readonly address?: string;
+  readonly headers?: Record<string, string>;
+}
+
 /** One request, from an address of its own so no test spends another's rate limit. */
-async function call(method: string, path: string, { token, body, base = origin }: { token?: string; body?: unknown; base?: string } = {}) {
+async function call(method: string, path: string, { token, body, base = origin, address, headers }: CallOptions = {}) {
   caller += 1;
   const response = await fetch(`${base}${path}`, {
     method,
     headers: {
-      "Cf-Connecting-Ip": `10.0.${caller >> 8}.${caller & 255}`,
+      "X-Forwarded-For": address ?? `10.0.${caller >> 8}.${caller & 255}`,
+      ...headers,
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
@@ -137,8 +148,8 @@ async function solvable(token: string): Promise<Puzzle> {
   throw new Error("The tracked archive answers none of the puzzles");
 }
 
-beforeAll(async () => {
-  const store = new Store(database);
+/** A puzzle a player wrote, accepted into the archive as `COMMUNITY_ID_BASE`. */
+function acceptPlayersPuzzle(store: Store): void {
   const author = { id: "author-1", username: "Ada", avatarUrl: null };
   const { submissionId } = store.recordSubmission({
     player: author,
@@ -158,6 +169,25 @@ beforeAll(async () => {
     requiredClears: null,
   });
   store.acceptSubmission(submissionId, { reviewedBy: "an officer", difficulty: 5, note: null });
+}
+
+/**
+ * Deals today from the club's own puzzles, but for what `instead` names.
+ *
+ * Pinned rather than left to the rotation, which does deal the player's puzzle
+ * on some days, so what these tests see would depend on the date.
+ */
+function pinToday(store: Store, instead: Partial<Record<DailyTier, number>> = {}): void {
+  const club = PuzzleArchive.load(join(ACTIVITY, "data/puzzles.json"));
+  const day = club.currentDay();
+  const ids = Object.fromEntries(DAILY_TIERS.map((tier) => [tier, club.forTier(day, tier).id]));
+  store.pinDay(day, { ...(ids as Record<DailyTier, number>), ...instead });
+}
+
+beforeAll(async () => {
+  const store = new Store(database);
+  acceptPlayersPuzzle(store);
+  pinToday(store);
   // Somebody who has played from a server before, and one who last played from
   // a server they have since left. Dated by the store, so written in order.
   const rush = { solved: 1, attempted: 1, skipsUsed: 0, timeToLastSolveMs: 1, elapsedMs: 1 };
@@ -349,6 +379,146 @@ describe("a guest in production", () => {
   test("the gate is for guests: a signed-in player still reads the boards", async () => {
     const { token } = (await signIn({ code: "browser:newcomer", web: true })).body;
     expect((await call("GET", "/api/leaderboards", { token })).status).toBe(200);
+  });
+});
+
+describe("a day that deals a player-written puzzle", () => {
+  let base: string;
+  beforeAll(async () => {
+    const store = new Store(join(work, "dealt.sqlite"));
+    acceptPlayersPuzzle(store);
+    pinToday(store, { hard: COMMUNITY_ID_BASE });
+    store.close();
+    base = await startProduction("dealt", { ALLOW_GUEST_PLAY: "true", WEB_SIGN_IN_REDIRECT: REDIRECT });
+  }, 2 * BOOT_TIMEOUT_MS);
+
+  const hard = (body: { puzzles: { tier: string }[] }) => body.puzzles.find((entry) => entry.tier === "hard") as any;
+  const tokenFor = async (body: Record<string, unknown>) => (await call("POST", "/api/session", { base, body })).body.token as string;
+
+  test("does not name its author to a guest, or to somebody who never signed in", async () => {
+    const daily = await call("GET", "/api/daily", { base, token: await tokenFor({}) });
+    expect(hard(daily.body).puzzle).toMatchObject({ id: COMMUNITY_ID_BASE, author: "a player" });
+    const today = await call("GET", "/api/today", { base });
+    expect(hard(today.body)).toMatchObject({ id: COMMUNITY_ID_BASE, author: "a player" });
+    expect(JSON.stringify([daily.body, today.body])).not.toContain("Ada");
+  });
+
+  test("still credits the club's own authors to a guest", async () => {
+    const guest = (await call("GET", "/api/daily", { base, token: await tokenFor({}) })).body;
+    const player = (await call("GET", "/api/daily", { base, token: await tokenFor({ code: "browser:reader", web: true }) })).body;
+    const authors = (body: any) => body.puzzles.filter((e: any) => e.tier !== "hard").map((e: any) => e.puzzle.author);
+    expect(authors(guest)).toEqual(authors(player));
+    expect(hard(player).puzzle.author).toBe("Ada");
+  });
+
+  test("lets a guest play it again, still without the name", async () => {
+    const token = await tokenFor({});
+    const opened = await call("GET", `/api/archive/${COMMUNITY_ID_BASE}`, { base, token });
+    expect(opened).toMatchObject({ status: 200, body: { puzzle: { id: COMMUNITY_ID_BASE, author: "a player" } } });
+    const filed = await call("POST", `/api/puzzles/${COMMUNITY_ID_BASE}/clear`, { base, token, body: { events: [] } });
+    expect(filed).toMatchObject({ status: 200, body: { solved: false } });
+    // The list is not the daily: it still leaves the puzzle out.
+    const listed = (await call("GET", "/api/archive", { base, token })).body.puzzles;
+    expect(listed.some((puzzle: { id: number }) => puzzle.id === COMMUNITY_ID_BASE)).toBe(false);
+  });
+});
+
+describe("who shares a rate limit", () => {
+  const emptyRun = (day: number) => ({ tier: "easy", day, handling: DEFAULT_HANDLING, events: [], resets: 0, totalMs: 0 });
+  const today = async (): Promise<number> => (await call("GET", "/api/today")).body.day;
+  const count = (statuses: number[], status: number) => statuses.filter((each) => each === status).length;
+  const playerToken = async (id: string, address?: string) =>
+    (await call("POST", "/api/session", { address, body: { code: `browser:${id}`, web: true } })).body.token as string;
+
+  test("nobody buys a fresh one by inventing a Cf-Connecting-Ip, which nginx passes on", async () => {
+    const statuses: number[] = [];
+    for (let i = 0; i < 70; i++) {
+      const headers = { "Cf-Connecting-Ip": `203.0.113.${i}` };
+      statuses.push((await call("POST", "/api/session", { address: "198.51.100.1", headers, body: {} })).status);
+    }
+    expect(count(statuses, 429)).toBe(10);
+  });
+
+  test("nor spends somebody else's by claiming their address", async () => {
+    const victim = "198.51.100.2";
+    for (let i = 0; i < 70; i++) {
+      await call("POST", "/api/session", { address: `${victim}, 198.51.100.3`, headers: { "Cf-Connecting-Ip": victim }, body: {} });
+    }
+    expect((await call("POST", "/api/session", { address: victim, body: {} })).status).toBe(200);
+  });
+
+  test("a room of forty behind one address signs in and hands in two solves each", async () => {
+    const day = await today();
+    const address = "198.51.100.4";
+    const statuses = await Promise.all(
+      Array.from({ length: 40 }, async (_, i) => {
+        const signedIn = await call("POST", "/api/session", { address, body: { code: `browser:room-${i}`, web: true } });
+        const token = signedIn.body.token as string;
+        const answers = [signedIn.status];
+        for (const path of ["/api/daily", "/api/archive", "/api/prefs", "/api/rush", "/api/leaderboards", "/api/daily/leaderboard"]) {
+          answers.push((await call("GET", path, { address, token })).status);
+        }
+        for (const tier of ["easy", "medium"]) {
+          answers.push((await call("POST", "/api/daily/run", { address, token, body: { ...emptyRun(day), tier } })).status);
+        }
+        return answers;
+      }),
+    );
+    expect(statuses.flat().filter((status) => status !== 200)).toEqual([]);
+  });
+
+  test("a player has one allowance wherever they are, and it is only theirs", async () => {
+    const day = await today();
+    const token = await playerToken("busy");
+    const statuses: number[] = [];
+    // An address of its own each time, which is `call`'s default.
+    for (let i = 0; i < 25; i++) statuses.push((await call("POST", "/api/daily/run", { token, body: emptyRun(day) })).status);
+    expect(count(statuses, 429)).toBe(5);
+    const other = await playerToken("idle");
+    expect((await call("POST", "/api/daily/run", { token: other, body: emptyRun(day) })).status).toBe(200);
+  });
+
+  test("guests at one address share theirs, and a new token is not a new one", async () => {
+    const day = await today();
+    const address = "198.51.100.5";
+    const statuses: number[] = [];
+    for (let i = 0; i < 45; i++) {
+      const token = await guestToken();
+      statuses.push((await call("POST", "/api/daily/run", { address, token, body: emptyRun(day) })).status);
+    }
+    expect(count(statuses, 429)).toBe(5);
+    // And they have not spent what a player in the same room is owed.
+    const token = await playerToken("roommate");
+    expect((await call("POST", "/api/daily/run", { address, token, body: emptyRun(day) })).status).toBe(200);
+  });
+
+  test("a session nobody signed is no player, whatever name is on it", async () => {
+    const address = "198.51.100.6";
+    const statuses: number[] = [];
+    for (let i = 0; i < 45; i++) {
+      const payload = Buffer.from(JSON.stringify({ player: { id: `made-up-${i}` } })).toString("base64url");
+      statuses.push((await call("POST", "/api/daily/run", { address, token: `${payload}.forged`, body: {} })).status);
+    }
+    expect(count(statuses, 401)).toBe(40);
+    expect(count(statuses, 429)).toBe(5);
+  });
+
+  test("many accounts at one address still meet its ceiling, across every route that replays", async () => {
+    const day = await today();
+    const address = "198.51.100.7";
+    const statuses = await Promise.all(
+      Array.from({ length: 7 }, async (_, i) => {
+        const token = await playerToken(`farmed-${i}`);
+        const answers: number[] = [];
+        for (let n = 0; n < 10; n++) {
+          answers.push((await call("POST", "/api/daily/run", { address, token, body: emptyRun(day) })).status);
+          // Counted whatever it answers: the limit is asked before the route is.
+          answers.push((await call("POST", "/api/puzzles/1/clear", { address, token, body: { events: [] } })).status);
+        }
+        return answers;
+      }),
+    );
+    expect(count(statuses.flat(), 429)).toBe(140 - 120);
   });
 });
 

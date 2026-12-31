@@ -510,9 +510,10 @@ restart drops every connection through the tunnel, the game's duels and open
 activities included.
 
 **(c) DNS plus Caddy or nginx.** Point a DNS-only (not proxied) record for
-db.tetrisatuci.org at this box, and have the proxy **overwrite** both headers the
-site counts callers by. A client can send `Cf-Connecting-Ip` itself; passed through,
-it would let anybody pick their own rate-limit bucket.
+db.tetrisatuci.org at this box, and have the proxy **write** `X-Forwarded-For`, the
+header the site counts callers by. A client can send that itself; passed through, it
+would let anybody pick their own rate-limit bucket. The site does not read
+`Cf-Connecting-Ip`; blanking it below only keeps a client's own from going further.
 
 Caddy, which fetches its own certificate:
 
@@ -545,9 +546,9 @@ use (a) or (b) there.
 
 **Why there is no `TRUST_PROXY` here.** The game has one because it can be reached
 directly. The site listens on 127.0.0.1 only, so every peer it can ever see is the
-proxy on this box, and it always counts callers by `Cf-Connecting-Ip`, then the last
-`X-Forwarded-For` entry. The proxy's half of that bargain is writing them: cloudflared
-does so itself, and Caddy and nginx need the lines above.
+proxy on this box, and it always counts callers by the last `X-Forwarded-For` entry.
+The proxy's half of that bargain is writing it: Cloudflare does so itself, and Caddy
+and nginx need the lines above.
 
 ---
 

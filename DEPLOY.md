@@ -488,7 +488,8 @@ and four of them fail silently:
 - **`TRUST_PROXY=true` must be set in `activity/.env` if anything fronts the server**
   (cloudflared, nginx, Caddy). Without it every player shares one rate-limit bucket and
   starts collecting 429s. This is the loud one: in production the server warns at
-  start-up (`[limits] TRUST_PROXY is not set …`). Only the exact lowercase `true` counts.
+  start-up (`[limits] TRUST_PROXY is not set …`). Only the exact lowercase `true` counts, or
+  `cloudflare` in the one case the activity's guide gives.
 - **`DATABASE_PATH` must be absolute, or unset.** A relative value resolves against the
   working directory, and if that is not `activity/` the server creates a brand-new empty
   database rather than refusing — it boots, and every leaderboard is gone.

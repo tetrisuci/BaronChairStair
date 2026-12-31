@@ -44,15 +44,16 @@ const MAX_BODY_BYTES = 16 * 1024;
 /**
  * Who a request is counted against: always the visitor the proxy names.
  *
- * `true`, with no `TRUST_PROXY` setting to turn it off, because the process
+ * `forwarded`, with no `TRUST_PROXY` setting to turn it off, because the process
  * binds loopback only — every peer it can ever see is the proxy on this box.
  * Keyed on the peer instead, every visitor would share the proxy's one
  * bucket, which is the failure the game's own start-up warning describes. The
- * deploy guide's half of the bargain is a proxy that overwrites
- * `Cf-Connecting-Ip` and `X-Forwarded-For` rather than passing a client's on.
+ * deploy guide's half of the bargain is a proxy that writes `X-Forwarded-For`
+ * rather than passing a client's on. `Cf-Connecting-Ip` is not read: a proxy
+ * that is not Cloudflare passes that on too, and Cloudflare writes both.
  */
 export function siteCallerKey(c: Context): string {
-  return callerKeyFor(c, true);
+  return callerKeyFor(c, "forwarded");
 }
 
 function main(): void {

@@ -219,12 +219,29 @@ this in `activity/.env`:**
 TRUST_PROXY=true
 ```
 
-It decides whether the rate limiter believes `Cf-Connecting-Ip` and
-`X-Forwarded-For`. Those headers are how one player is told from another behind
-a proxy, but they are written by whoever is talking to us, so trusting them
-where nothing rewrites them lets a caller mint a fresh bucket per request and
-have no limit at all — including on `/api/submissions`, which replays a board
-through the engine.
+It decides whether the rate limiter believes `X-Forwarded-For`, and counts a
+request against that header's **last** entry, the one our own proxy wrote. The
+header is how one address is told from another behind a proxy, but it is written
+by whoever is talking to us, so trusting it where nothing rewrites it lets a
+caller mint a fresh bucket per request and have no limit at all — including on
+`/api/submissions`, which replays a board through the engine.
+
+So the proxy has to write it. Caddy, cloudflared and Cloudflare do so by
+themselves. nginx needs this beside the game's `proxy_pass`; the more common
+`$proxy_add_x_forwarded_for` is right too, because only the last entry is read:
+
+```nginx
+proxy_set_header X-Forwarded-For $remote_addr;
+```
+
+`true` does **not** read `Cf-Connecting-Ip`. It did until this release, and nginx
+and Caddy pass on whatever a client puts in that header, so anybody could name
+their own bucket. `TRUST_PROXY=cloudflare` reads it, and is right only where
+nothing but Cloudflare can reach the proxy: the case it is for is nginx or Caddy
+behind an orange-cloud record, where the last `X-Forwarded-For` entry is
+Cloudflare's own address. A tunnel works with `true`.
+
+**An upgrade needs no edit here**: a box with `TRUST_PROXY=true` keeps it.
 
 So it is off unless you say otherwise, and the failure that causes is the loud
 one: every player counts as one caller, they share one bucket, and somebody
@@ -238,6 +255,21 @@ address. ...
 
 If you see that line and there *is* a proxy in front, set it and restart. If
 there is no proxy, the warning is the correct state and you can ignore it.
+
+What is counted, per minute. A signed-in player is counted wherever they are;
+everybody at one address who is not signed in, guests included, shares one count.
+
+| | Each player | Everybody else at an address | The address in all |
+|---|---|---|---|
+| Sign-in | — | — | 60 |
+| Daily hand-in | 20 | 40 | 120 across all three hand-ins |
+| Practice hand-in | 20 | 40 | |
+| Rush hand-in | 12 | 40 | |
+| Rush start | 6 | 40 | — |
+| Everything, those included | 240 | 600 | 1200 |
+
+They fit about forty people playing from one Wi-Fi address. `/api/public`,
+submissions and the review routes have limits of their own, by address.
 
 ### Turning browser play on
 
@@ -362,7 +394,7 @@ Run on the file all the same, because the repeat is not the only reason:
 is the only place this repository sets it, and without it the server runs as a
 development copy: a missing `SESSION_SECRET` or `DISCORD_CLIENT_SECRET` no longer stops
 it at start-up (a throwaway session secret signs everybody out at each restart), and an
-unset `TRUST_PROXY` counts as `true`. The shape, with bun's absolute path from
+unset `TRUST_PROXY` believes both address headers, so a caller can pick its own bucket. The shape, with bun's absolute path from
 `command -v bun`:
 
 ```js
@@ -561,8 +593,8 @@ bundle again.
   server too when its code changed.
 
 `GET /api/health` answers `{"ok":true,"buildId":"…","state":"serving"}` without touching
-the database. It counts against the game's rate limit of 240 requests a minute, like
-`/api/config`, so do not poll it fast.
+the database. It counts against the 600 requests a minute an address may make without
+signing in, like `/api/config`, so do not poll it fast.
 
 ---
 

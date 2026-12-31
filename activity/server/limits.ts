@@ -10,8 +10,10 @@
 import type { Context, Next } from "hono";
 import { HTTPException } from "hono/http-exception";
 
+import { AuthError, readSession } from "./auth";
 import { config } from "./config";
-import { callerKeyFor } from "./rate-limit";
+import { bearerToken, GUEST_ID } from "./http";
+import { callerKeyFor, rateLimit, type RateLimit } from "./rate-limit";
 
 /**
  * Re-exported so nothing outside had to learn that the limiter moved. The
@@ -41,7 +43,7 @@ export async function limitBodySize(c: Context, next: Next): Promise<void> {
 }
 
 /**
- * Who to count a request against.
+ * Which address to count a request against.
  *
  * Deliberately never the `Authorization` header: it is whatever the caller
  * chose, so keying on it means a fresh bucket per request and no limit at all.
@@ -50,21 +52,78 @@ export async function limitBodySize(c: Context, next: Next): Promise<void> {
  * mintable. Anything that could reach the origin directly sent a fresh
  * `Cf-Connecting-Ip` per request and had no rate limit anywhere.
  *
- * So the headers are read only when {@link config.trustProxy} says something
- * in front is writing them. Otherwise the socket's own peer address is used,
- * which no header can move.
+ * So each header is read only when {@link config.trustProxy} says something in
+ * front is writing it. Otherwise the socket's own peer address is used, which
+ * no header can move.
  *
  * `X-Forwarded-For` is read from the *end*, not the start. A proxy appends the
  * address it saw, so the last entry is the one our own hop wrote; the leading
- * entries are whatever the client sent. `Cf-Connecting-Ip` is preferred where
- * present because cloudflared sets it and a client cannot forge it through the
- * tunnel.
+ * entries are whatever the client sent. `Cf-Connecting-Ip` is read only under
+ * `TRUST_PROXY=cloudflare`, because nothing but Cloudflare overwrites it.
  *
  * The reading itself is `callerKeyFor` in `server/rate-limit.ts`, which the
  * puzzle database shares; this binds it to the game's own setting.
  */
 export function callerKey(c: Context): string {
   return callerKeyFor(c, config.trustProxy);
+}
+
+/** Worked out once a request: several limiters ask, and each answer is a signature check. */
+const players = new WeakMap<Context, Promise<string | null>>();
+
+/**
+ * The player a request is from, or null for a guest and for nobody at all.
+ *
+ * Not the `Authorization` header, which {@link callerKey} rightly refuses to
+ * key on, but the id inside a session this server signed. A caller can write
+ * any header it likes and still cannot mint one of those: each takes a Discord
+ * account. A guest's proves nothing, because anybody may have one and they all
+ * carry the same id, so a guest is counted by address like a stranger.
+ */
+function verifiedPlayer(c: Context): Promise<string | null> {
+  let player = players.get(c);
+  if (!player) {
+    player = readPlayer(c);
+    players.set(c, player);
+  }
+  return player;
+}
+
+async function readPlayer(c: Context): Promise<string | null> {
+  const token = bearerToken(c);
+  if (!token) return null;
+  try {
+    const { player } = await readSession(token);
+    return player.id === GUEST_ID ? null : player.id;
+  } catch (error) {
+    // Refusing a bad session is the route's to do, with its own message.
+    if (error instanceof AuthError) return null;
+    throw error;
+  }
+}
+
+/**
+ * A limit on each signed-in player, wherever they are, and a separate one on
+ * everybody at an address who is not signed in.
+ *
+ * Counted by address alone, a club meeting on one Wi-Fi network was one caller,
+ * and so was everybody playing inside Discord if its proxy hands us one
+ * address: the twenty-first solve of a minute was refused whoever it was from.
+ *
+ * Two sets of buckets, so a room's guests cannot spend a player's allowance.
+ * Neither bounds what an address can do with many accounts. Where that
+ * matters, put a `rateLimit` on {@link callerKey} *after* this one: a request
+ * refused here never reaches it, so one caller stuck in a loop does not use up
+ * what the rest of the room is sharing.
+ */
+export function rateLimitByPlayer(
+  perPlayer: RateLimit,
+  perAddress: RateLimit,
+): (c: Context, next: Next) => Promise<void> {
+  const signedIn = rateLimit(perPlayer, async (c) => `player:${await verifiedPlayer(c)}`);
+  const everybodyElse = rateLimit(perAddress, callerKey);
+  return async (c, next) =>
+    (await verifiedPlayer(c)) === null ? everybodyElse(c, next) : signedIn(c, next);
 }
 
 /**

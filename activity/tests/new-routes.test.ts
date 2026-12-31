@@ -36,13 +36,13 @@ const BASE = "https://local.test";
  * Our own rate-limit bucket.
  *
  * `bun test` shares one process and one app, so this file's requests and
- * `server.test.ts`'s land in the same limiter. `/api/session` allows ten a
- * minute per caller, and the one extra session this file mints was enough to
- * push that file over — its `guestToken()` got a 429, and the empty token it
+ * `server.test.ts`'s land in the same limiter. `/api/session` allows so many
+ * a minute per address, and the one extra session this file mints was once enough
+ * to push that file over — its `guestToken()` got a 429, and the empty token it
  * returned then 401'd on a route that expected 200. `config.ts` names this
- * exact remedy: the suite sets `Cf-Connecting-Ip` to hold two callers apart.
+ * exact remedy: the suite sets `X-Forwarded-For` to hold two callers apart.
  */
-const CALLER = { "Cf-Connecting-Ip": "203.0.113.66" };
+const CALLER = { "X-Forwarded-For": "203.0.113.66" };
 const auth = () => ({ ...CALLER, Authorization: `Bearer ${token}` });
 
 const get = (path: string) => fetchApp(new Request(`${BASE}${path}`, { headers: auth() }));
