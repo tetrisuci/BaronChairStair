@@ -28,7 +28,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { Window } from "happy-dom";
 import { ApiError } from "../client/src/api";
-import type { ArchiveRow, OrphanedOverride, PuzzleChanges, ReviewPuzzle } from "../client/review/api";
+import type { ArchiveRow, OrphanedOverride, PuzzleChanges, QueueRow, ReviewPuzzle } from "../client/review/api";
 import { createArchiveView } from "../client/review/archive";
 import { createCorrectionView } from "../client/review/correction";
 import { ReviewPage, type ReviewCalls } from "../client/review/page";
@@ -691,6 +691,19 @@ describe("when the server says no", () => {
  */
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
+/** A submission on the queue, for the one test here that decides one. */
+const WAITING: QueueRow = {
+  submissionId: 7,
+  title: "Notch",
+  author: "petra",
+  goal: "Clear a TSD.",
+  claimedDifficulty: 6,
+  piecesPlaced: 1,
+  playedAttack: 4,
+  clears: ["tsd"],
+  createdAt: 0,
+};
+
 /** The server, as far as the page is concerned. */
 function stubApi(): ReviewCalls {
   return {
@@ -766,6 +779,58 @@ describe("the two tabs", () => {
     find<HTMLButtonElement>(root, ".review__row").click();
     expect(captions(root)).toEqual(["Archive", "Puzzle #12"]);
     expect(boxFor(root, "Title").value).toBe("Tuck the T");
+  });
+
+  /**
+   * The page used to answer a rejection with "The author has your note", and
+   * nothing anywhere shows an author that note or that they were turned down.
+   * An officer who believed it had no reason to tell them, so nobody did.
+   */
+  test("a rejection says the author is not told, rather than that they were", async () => {
+    const rejected: { note: string }[] = [];
+    const api: ReviewCalls = {
+      ...stubApi(),
+      queue: () => Promise.resolve({ reviewer: "hannah", queue: [WAITING] }),
+      submission: () => Promise.resolve({ ...WAITING, board: [], queue: ["T"], hold: null, solution: [] }),
+      reject: (id, body) => {
+        rejected.push(body);
+        return Promise.resolve({
+          submissionId: id,
+          title: WAITING.title,
+          author: WAITING.author,
+          status: "rejected",
+          reviewedBy: "hannah",
+          reviewedAt: 0,
+          note: body.note,
+          puzzleId: null,
+          difficulty: null,
+        });
+      },
+    };
+    // The submission's board is painted for real, and happy-dom has no 2D
+    // context to paint it with: this one takes every call and draws nothing.
+    const silent = new Proxy({} as Record<PropertyKey, unknown>, {
+      get: (target, key) => (key in target ? target[key] : () => undefined),
+    });
+    window.HTMLCanvasElement.prototype.getContext = (() => silent) as never;
+    const root = window.document.createElement("div") as unknown as HTMLElement;
+    await new ReviewPage(root, api, "hannah").showQueue();
+    find<HTMLButtonElement>(root, ".review__row").click();
+    await settle();
+
+    // Before the officer writes it, and after they have sent it.
+    const note = find<HTMLTextAreaElement>(root, ".review__reason");
+    expect(note.placeholder).toContain("not sent to the author");
+    expect(note.getAttribute("aria-label")).not.toContain("author");
+    note.value = "The queue runs out early.";
+    note.dispatchEvent(new window.Event("input") as unknown as Event);
+    buttonSaying(root, "Reject").click();
+    await settle();
+
+    expect(rejected).toEqual([{ note: "The queue runs out early." }]);
+    expect(find(root, ".review__status").textContent).toBe(
+      "Rejected “Notch”. Your note is saved, but petra is not told. Let them know yourself.",
+    );
   });
 
   /**

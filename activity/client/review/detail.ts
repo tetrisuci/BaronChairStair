@@ -187,10 +187,14 @@ function solvePanel(submission: SubmissionDetail): HTMLElement {
 /**
  * The rating, the note, and the two buttons.
  *
+ * The note is a record and not a message: nothing in the app shows it to the
+ * author or tells them they were turned down, so the field says so before an
+ * officer writes something addressed to somebody who will never read it.
+ *
  * Reject needs a note and Accept does not, which is the server's rule and also
- * the only guard on the destructive direction: a rejection is terminal and is
- * the one thing the author ever hears back, so having to type a reason first is
- * what stops a stray click ending somebody's puzzle. A confirm dialog on top of
+ * the only guard on the destructive direction: a rejection is terminal, so
+ * having to type a reason first is what stops a stray click ending somebody's
+ * puzzle. A confirm dialog on top of
  * that would be a second answer to a question already answered.
  */
 function decisionPanel(submission: SubmissionDetail, handlers: DetailHandlers): HTMLElement {
@@ -214,8 +218,8 @@ function decisionPanel(submission: SubmissionDetail, handlers: DetailHandlers): 
     attrs: {
       rows: 3,
       maxlength: MAX_NOTE,
-      placeholder: "Why? A rejection needs one — it is all the author hears back.",
-      "aria-label": "Note to the author",
+      placeholder: "Why? A rejection needs a reason. It is kept here and not sent to the author.",
+      "aria-label": "Review note",
     },
   });
   const status = el("p", {
