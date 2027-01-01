@@ -15,7 +15,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Window } from "happy-dom";
@@ -31,7 +31,8 @@ import {
 import { createUpdateChip, createUpdateNotice, UPDATE_CHIP_TEXT } from "../client/src/ui/update-chip";
 import { BUILD_ID_REFRESH_MS, createBuildIdReader } from "../server/build-id";
 import { Lifecycle } from "../server/lifecycle";
-import { BUILD_ID_FILE, BUILD_ID_HEADER } from "../shared/runtime-status";
+import { BUILD_ID_HEADER } from "../shared/runtime-status";
+import { writeBuildIdFile } from "../vite.config";
 
 describe("shouldOfferUpdate", () => {
   test("two known builds that differ are an update", () => {
@@ -163,7 +164,10 @@ describe("the chip", () => {
 describe("the notice behind the chip", () => {
   test("a manual rebuild offers the old page an update and leaves the new page current", async () => {
     const build = mkdtempSync(join(tmpdir(), "update-offer-"));
-    const record = (buildId: string) => writeFileSync(join(build, BUILD_ID_FILE), JSON.stringify({ buildId }));
+    // As a real build writes it: a new file renamed into place. Rewriting the old
+    // one goes unseen when both writes land in one tick of the disk clock, since
+    // the two ids are the same length, and on Linux they often do.
+    const record = (buildId: string) => writeBuildIdFile(build, buildId);
     record("build-old");
     let now = 0;
     const servedBuildId = createBuildIdReader(build, "process-old", { now: () => now });
